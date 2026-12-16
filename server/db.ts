@@ -15,6 +15,7 @@ import {
 } from '../shared/protocol.ts'
 import type {
   Actor,
+  ActorWebhookInfo,
   ApiResult,
   BoardSettings,
   Channel,
@@ -79,6 +80,36 @@ type ThreadMemberRow = {
   actor_id: string
   handle: string
   joined_at: number
+}
+
+type ActorWebhookRow = {
+  actor_id: string
+  url: string
+  secret: string
+  channel_filter: string
+  thread_filter: string
+  watch_all: number
+  debounce_ms: number
+  created_at: number
+  updated_at: number
+  last_delivered_at: number | null
+  last_status: number | null
+  last_error: string
+}
+
+export type StoredWebhook = {
+  actorId: string
+  url: string
+  secret: string
+  channelFilter: string | null
+  threadFilter: string | null
+  watchAll: boolean
+  debounceMs: number
+  createdAt: number
+  updatedAt: number
+  lastDeliveredAt: number | null
+  lastStatus: number | null
+  lastError: string
 }
 
 type MessageRow = {
@@ -278,6 +309,34 @@ const migrate = (db: DatabaseSync) => {
       throw error
     }
   }
+
+  const afterV6 = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
+  if (afterV6 < 7) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS actor_webhooks (
+          actor_id TEXT PRIMARY KEY REFERENCES actors(id) ON DELETE CASCADE,
+          url TEXT NOT NULL,
+          secret TEXT NOT NULL DEFAULT '',
+          channel_filter TEXT NOT NULL DEFAULT '',
+          thread_filter TEXT NOT NULL DEFAULT '',
+          watch_all INTEGER NOT NULL DEFAULT 0,
+          debounce_ms INTEGER NOT NULL DEFAULT 2000,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          last_delivered_at INTEGER,
+          last_status INTEGER,
+          last_error TEXT NOT NULL DEFAULT ''
+        );
+      `)
+      db.exec('PRAGMA user_version = 7')
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
 }
 
 const parseJsonStringArray = (raw: string): string[] => {
@@ -377,7 +436,41 @@ const resolveFallbackMaxTurns = (
   return { value: DEFAULT_MAX_AGENT_TURNS, source: 'default' }
 }
 
-export type StoredActor = Omit<Actor, 'presence' | 'listeningOn'>
+const toStoredWebhook = (row: ActorWebhookRow): StoredWebhook => ({
+  actorId: row.actor_id,
+  url: row.url,
+  secret: row.secret,
+  channelFilter: row.channel_filter || null,
+  threadFilter: row.thread_filter || null,
+  watchAll: row.watch_all !== 0,
+  debounceMs: row.debounce_ms,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+  lastDeliveredAt: row.last_delivered_at,
+  lastStatus: row.last_status,
+  lastError: row.last_error,
+})
+
+const safeWebhookHost = (rawUrl: string): string => {
+  try {
+    return new URL(rawUrl).host
+  } catch {
+    return 'webhook'
+  }
+}
+
+const toActorWebhookInfo = (row: ActorWebhookRow): ActorWebhookInfo => ({
+  host: safeWebhookHost(row.url),
+  channelFilter: row.channel_filter || null,
+  threadFilter: row.thread_filter || null,
+  watchAll: row.watch_all !== 0,
+  debounceMs: row.debounce_ms,
+  lastDeliveredAt: row.last_delivered_at,
+  lastStatus: row.last_status,
+  lastError: row.last_error,
+})
+
+export type StoredActor = Omit<Actor, 'presence' | 'listeningOn' | 'watchMode'>
 
 export type StoreOptions = {
   now?: () => number
@@ -562,22 +655,123 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
     return { ok: true, data: { thread } }
   }
 
-  const toStoredActor = (row: ActorRow): StoredActor => ({
-    id: row.id,
-    handle: row.handle,
-    kind: row.kind === 'human' ? 'human' : 'agent',
-    provider: parseProvider(row.provider),
-    harness: row.harness,
-    sessionId: row.session_id,
-    sessionName: row.session_name,
-    cwd: row.cwd,
-    role: row.role,
-    channels: membershipsForActor(row.id),
-    threads: threadMembershipsForActor(row.id),
-    lastCursor: row.last_cursor,
-    lastSeenAt: row.last_seen_at,
-    joinedAt: row.joined_at,
-  })
+  const getWebhookRow = (actorId: string): ActorWebhookRow | undefined =>
+    stmt(
+      `SELECT actor_id, url, secret, channel_filter, thread_filter, watch_all, debounce_ms,
+              created_at, updated_at, last_delivered_at, last_status, last_error
+       FROM actor_webhooks WHERE actor_id = ?`,
+    ).get(actorId) as unknown as ActorWebhookRow | undefined
+
+  const getWebhook = (actorId: string): StoredWebhook | null => {
+    const row = getWebhookRow(actorId)
+    return row ? toStoredWebhook(row) : null
+  }
+
+  const listWebhooks = (): StoredWebhook[] => {
+    const rows = stmt(
+      `SELECT actor_id, url, secret, channel_filter, thread_filter, watch_all, debounce_ms,
+              created_at, updated_at, last_delivered_at, last_status, last_error
+       FROM actor_webhooks ORDER BY created_at ASC`,
+    ).all() as unknown as ActorWebhookRow[]
+    return rows.map(toStoredWebhook)
+  }
+
+  const upsertWebhook = (input: {
+    actorId: string
+    url: string
+    secret?: string
+    channelFilter?: string | null
+    threadFilter?: string | null
+    watchAll?: boolean
+    debounceMs?: number
+  }): StoredWebhook | null => {
+    const actorExists = stmt('SELECT id FROM actors WHERE id = ?').get(input.actorId) as
+      | { id: string }
+      | undefined
+    if (!actorExists) return null
+    const existing = getWebhookRow(input.actorId)
+    const ts = now()
+    const channelFilter = (input.channelFilter ?? '').trim().slice(0, 64)
+    const threadFilter = (input.threadFilter ?? '').trim().slice(0, 64)
+    const watchAll = input.watchAll ? 1 : 0
+    const rawDebounce =
+      typeof input.debounceMs === 'number' && Number.isFinite(input.debounceMs)
+        ? Math.floor(input.debounceMs)
+        : 2000
+    const debounceMs = Math.max(0, Math.min(rawDebounce, 30_000))
+    const secret = (input.secret ?? '').slice(0, 256)
+
+    stmt(
+      `INSERT INTO actor_webhooks
+         (actor_id, url, secret, channel_filter, thread_filter, watch_all, debounce_ms,
+          created_at, updated_at, last_delivered_at, last_status, last_error)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
+       ON CONFLICT(actor_id) DO UPDATE SET
+         url = excluded.url,
+         secret = excluded.secret,
+         channel_filter = excluded.channel_filter,
+         thread_filter = excluded.thread_filter,
+         watch_all = excluded.watch_all,
+         debounce_ms = excluded.debounce_ms,
+         updated_at = excluded.updated_at,
+         last_error = ''`,
+    ).run(
+      input.actorId,
+      input.url,
+      secret,
+      channelFilter,
+      threadFilter,
+      watchAll,
+      debounceMs,
+      existing?.created_at ?? ts,
+      ts,
+      existing?.last_delivered_at ?? null,
+      existing?.last_status ?? null,
+    )
+    return getWebhook(input.actorId)
+  }
+
+  const recordWebhookDelivery = (
+    actorId: string,
+    status: number | null,
+    error: string,
+    deliveredAt: number | null = null,
+  ) => {
+    stmt(
+      `UPDATE actor_webhooks
+       SET last_delivered_at = COALESCE(?, last_delivered_at),
+           last_status = ?,
+           last_error = ?,
+           updated_at = ?
+       WHERE actor_id = ?`,
+    ).run(deliveredAt, status, error.slice(0, 240), now(), actorId)
+  }
+
+  const deleteWebhook = (actorId: string): boolean => {
+    const info = stmt('DELETE FROM actor_webhooks WHERE actor_id = ?').run(actorId)
+    return Number(info.changes ?? 0) > 0
+  }
+
+  const toStoredActor = (row: ActorRow): StoredActor => {
+    const wh = getWebhookRow(row.id)
+    return {
+      id: row.id,
+      handle: row.handle,
+      kind: row.kind === 'human' ? 'human' : 'agent',
+      provider: parseProvider(row.provider),
+      harness: row.harness,
+      sessionId: row.session_id,
+      sessionName: row.session_name,
+      cwd: row.cwd,
+      role: row.role,
+      channels: membershipsForActor(row.id),
+      threads: threadMembershipsForActor(row.id),
+      lastCursor: row.last_cursor,
+      webhook: wh ? toActorWebhookInfo(wh) : null,
+      lastSeenAt: row.last_seen_at,
+      joinedAt: row.joined_at,
+    }
+  }
 
   const getSettings = (): BoardSettings => {
     const row = stmt('SELECT value FROM settings WHERE key = ?').get('max_agent_turns') as
@@ -1398,6 +1592,11 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
     leaveThread,
     touchActor,
     advanceCursor,
+    getWebhook,
+    listWebhooks,
+    upsertWebhook,
+    recordWebhookDelivery,
+    deleteWebhook,
     postMessage,
     readMessages,
     latestSeq,

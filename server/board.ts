@@ -19,6 +19,7 @@ import type {
 } from '../shared/types.ts'
 import { createBus } from './bus.ts'
 import { openStore } from './db.ts'
+import { createWebhookManager, validateWebhookUrl } from './webhooks.ts'
 
 const MAX_BODY_BYTES = 256 * 1024
 const MAX_WATCH_CONTEXT_MESSAGES = 8
@@ -97,6 +98,8 @@ export type TavolaOptions = {
   now?: () => number
   maxAgentTurns?: number
   configPath?: string
+  webhookRetryDelaysMs?: readonly number[]
+  webhookTimeoutMs?: number
 }
 
 export type Tavola = ReturnType<typeof createTavola>
@@ -130,6 +133,16 @@ export const createTavola = (options: TavolaOptions) => {
     }
     return { id: channelId, kind: 'channel', dmActorIds: [] }
   }
+
+  const webhooks = createWebhookManager({
+    store,
+    bus,
+    now,
+    channelMeta,
+    retryDelaysMs: options.webhookRetryDelaysMs,
+    deliveryTimeoutMs: options.webhookTimeoutMs,
+  })
+  webhooks.hydrate()
 
   /**
    * Gathers recent preceding thread/channel context directly from SQLite so wake responses
@@ -412,6 +425,14 @@ export const createTavola = (options: TavolaOptions) => {
       const kind: ParticipantKind | undefined = rawKind === 'human' || rawKind === 'agent' ? rawKind : undefined
       const rawProvider = optionalString(parsed.data.provider)
       const provider: Provider | undefined = rawProvider ? parseProvider(rawProvider) : undefined
+      const webhookUrl = optionalString(parsed.data.webhookUrl)?.trim()
+      if (webhookUrl) {
+        const check = validateWebhookUrl(webhookUrl)
+        if (!check.ok) {
+          sendJson(res, 400, { ok: false, status: 400, code: 'invalid_webhook_url', error: check.error })
+          return true
+        }
+      }
 
       const result = store.joinActor({
         actorId: optionalString(parsed.data.actorId),
@@ -440,7 +461,20 @@ export const createTavola = (options: TavolaOptions) => {
         thread,
       } = result.data
       bus.clearDropped(storedActor.id)
-      const actor = bus.withPresence(storedActor, now())
+      if (webhookUrl) {
+        webhooks.register({
+          actorId: storedActor.id,
+          url: webhookUrl,
+          secret: optionalString(parsed.data.webhookSecret),
+          channelFilter: threadId ? null : optionalString(parsed.data.webhookChannel) ?? null,
+          threadFilter: threadId,
+          watchAll: parsed.data.webhookAll === true,
+          debounceMs:
+            typeof parsed.data.webhookDebounceMs === 'number' ? parsed.data.webhookDebounceMs : undefined,
+        })
+      }
+      const latestStored = store.getActor(storedActor.id) ?? storedActor
+      const actor = bus.withPresence(latestStored, now())
       if (channelCreated) {
         bus.publish({ type: 'channel.created', channel })
       }
@@ -484,9 +518,88 @@ export const createTavola = (options: TavolaOptions) => {
         return true
       }
       bus.clearDropped(updated.id)
-      const actor = bus.withPresence(updated, now())
+      webhooks.handleActorLeft(updated.id, { channelId: channel, threadId })
+      const refreshed = store.getActor(updated.id) ?? updated
+      const actor = bus.withPresence(refreshed, now())
       bus.publish({ type: 'actor.updated', actor })
       sendJson(res, 200, { ok: true, data: { actor } })
+      return true
+    }
+
+    if (method === 'POST' && path === '/actors/webhook') {
+      const parsed = await readJsonBody(req)
+      if (!parsed.ok) {
+        sendJson(res, parsed.status, parsed)
+        return true
+      }
+      const rawActorId = optionalString(parsed.data.actorId)
+      const actorId = rawActorId ? normalizeHandle(rawActorId) : null
+      if (!actorId) {
+        sendJson(res, 400, { ok: false, status: 400, error: '`actorId` is required.' })
+        return true
+      }
+      const removeRequested = parsed.data.remove === true || parsed.data.url === null || parsed.data.url === ''
+      if (removeRequested) {
+        if (!store.getActor(actorId)) {
+          sendJson(res, 404, { ok: false, status: 404, error: `Actor ${actorId} not found.` })
+          return true
+        }
+        const removed = webhooks.remove(actorId)
+        const actor = bus.withPresence(store.getActor(actorId)!, now())
+        sendJson(res, 200, { ok: true, data: { actor, removed } })
+        return true
+      }
+      const webhookUrl = optionalString(parsed.data.url)
+      if (!webhookUrl) {
+        sendJson(res, 400, { ok: false, status: 400, error: '`url` is required (or pass `remove: true`).' })
+        return true
+      }
+      const registered = webhooks.register({
+        actorId,
+        url: webhookUrl,
+        secret: optionalString(parsed.data.secret),
+        channelFilter: optionalString(parsed.data.channel) ?? null,
+        threadFilter: optionalString(parsed.data.threadId) ?? optionalString(parsed.data.thread) ?? null,
+        watchAll: parsed.data.all === true,
+        debounceMs:
+          typeof parsed.data.debounceMs === 'number' && Number.isFinite(parsed.data.debounceMs)
+            ? parsed.data.debounceMs
+            : undefined,
+      })
+      if (!registered.ok) {
+        sendJson(res, registered.status, registered)
+        return true
+      }
+      const actor = bus.withPresence(store.getActor(actorId)!, now())
+      sendJson(res, 200, { ok: true, data: { actor } })
+      return true
+    }
+
+    if (
+      (method === 'DELETE' && path === '/actors/webhook') ||
+      (method === 'POST' && path === '/actors/webhook/delete')
+    ) {
+      let rawActorId = url.searchParams.get('actor') ?? undefined
+      if (!rawActorId && method === 'POST') {
+        const parsed = await readJsonBody(req)
+        if (!parsed.ok) {
+          sendJson(res, parsed.status, parsed)
+          return true
+        }
+        rawActorId = optionalString(parsed.data.actorId)
+      }
+      const actorId = rawActorId ? normalizeHandle(rawActorId) : null
+      if (!actorId) {
+        sendJson(res, 400, { ok: false, status: 400, error: '`actor` / `actorId` is required.' })
+        return true
+      }
+      if (!store.getActor(actorId)) {
+        sendJson(res, 404, { ok: false, status: 404, error: `Actor ${actorId} not found.` })
+        return true
+      }
+      const removed = webhooks.remove(actorId)
+      const actor = bus.withPresence(store.getActor(actorId)!, now())
+      sendJson(res, 200, { ok: true, data: { actor, removed } })
       return true
     }
 
@@ -1031,8 +1144,12 @@ export const createTavola = (options: TavolaOptions) => {
   return {
     store,
     bus,
+    webhooks,
     snapshot,
     handleRequest,
-    close: () => store.close(),
+    close: () => {
+      webhooks.close()
+      store.close()
+    },
   }
 }

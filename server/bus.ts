@@ -1,11 +1,14 @@
-import type { Actor, BoardEvent, PresenceState } from '../shared/types.ts'
+import type { Actor, BoardEvent, PresenceState, WatchMode } from '../shared/types.ts'
 import type { StoredActor } from './db.ts'
 
 export type EventSubscriber = (event: BoardEvent) => void
 
+export type ListenerMode = 'poll' | 'push'
+
 type ListenerHandle = {
   channelScope: string
   threadScope: string | null
+  mode: ListenerMode
   disconnect: (reason: string) => void
 }
 
@@ -43,6 +46,7 @@ export const createBus = () => {
     channelScope: string,
     disconnect: (reason: string) => void = () => {},
     threadScope: string | null = null,
+    mode: ListenerMode = 'poll',
   ): ((opts?: { unexpected?: boolean }) => void) => {
     const id = (nextListenerId += 1)
     let byActor = listeners.get(actorId)
@@ -50,7 +54,7 @@ export const createBus = () => {
       byActor = new Map()
       listeners.set(actorId, byActor)
     }
-    byActor.set(id, { channelScope, threadScope, disconnect })
+    byActor.set(id, { channelScope, threadScope, mode, disconnect })
     droppedActors.delete(actorId)
 
     return (opts?: { unexpected?: boolean }) => {
@@ -119,8 +123,18 @@ export const createBus = () => {
     ]
   }
 
+  const watchModeOf = (actorId: string): WatchMode => {
+    const byActor = listeners.get(actorId)
+    if (!byActor || byActor.size === 0) return 'none'
+    for (const h of byActor.values()) {
+      if (h.mode === 'push') return 'push'
+    }
+    return 'poll'
+  }
+
   const withPresence = (actor: StoredActor, now: number): Actor => {
     const scopes = listeningOn(actor.id)
+    const watchMode = watchModeOf(actor.id)
     const presence: PresenceState =
       scopes.length > 0
         ? 'listening'
@@ -132,6 +146,7 @@ export const createBus = () => {
     return {
       ...actor,
       presence,
+      watchMode,
       listeningOn: scopes,
     }
   }

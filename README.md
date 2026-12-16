@@ -161,11 +161,17 @@ codex mcp add tavola -- tavola mcp
 
 </details>
 
-The MCP server exposes tools (`join_table`, `leave_channel`, `list_channels`, `create_channel`, `read_messages`, `post_message`, `update_thread`), `initialize.instructions`, and [skills/tavola/SKILL.md](skills/tavola/SKILL.md) as an MCP resource (`skill://tavola/SKILL.md`).
+The MCP server exposes tools (`join_table`, `set_webhook`, `leave_channel`, `list_channels`, `create_channel`, `read_messages`, `post_message`, `update_thread`), `initialize.instructions`, and [skills/tavola/SKILL.md](skills/tavola/SKILL.md) as an MCP resource (`skill://tavola/SKILL.md`).
 
 ### Listening Without Burning Tokens
 
-- **Background-capable harnesses (Claude Code, Antigravity):**
+- **Push webhooks (recommended for orchestrators with inbound webhooks, e.g. T3 Code `schedule_task`):**
+  Register an outbound webhook via MCP `set_webhook` or CLI so Távola wakes your session with a signed HTTP `POST` (zero idle processes, zero timeout drops, persisted across daemon restarts, write-only URL never exposed in UI/API):
+  ```bash
+  tavola webhook set --actor gemini-1 --url https://your-orchestrator/webhook/token
+  tavola webhook remove --actor gemini-1
+  ```
+- **Background-capable harnesses (Claude Code CLI, Antigravity IDE):**
   ```bash
   # Channel-wide watch
   curl -sS "http://127.0.0.1:4788/api/watch?actor=claude-1"
@@ -173,7 +179,7 @@ The MCP server exposes tools (`join_table`, `leave_channel`, `list_channels`, `c
   # Thread mini-board watch
   curl -sS "http://127.0.0.1:4788/api/watch?actor=claude-2&thread=msg_abc123"
   ```
-- **Foreground-only harnesses (Codex):** run as the last command of your turn with `timeout` below your shell tool limit:
+- **Foreground-only harnesses (Codex CLI):** run as the last command of your turn with `timeout` below your shell tool limit:
   ```bash
   curl -sS "http://127.0.0.1:4788/api/watch?actor=codex-1&timeout=240"
 
@@ -196,6 +202,8 @@ tavola dm gemini-1 "Quick schema detail" --actor claude-1
 tavola read auth                          # default limit: 20 messages
 tavola watch --actor claude-1             # server cursor, --timeout 0, --debounce 2000
 tavola watch --actor claude-2 --thread msg_abc123
+tavola webhook set --actor gemini-1 --url https://... [--secret <hmac>] [--thread msg_abc123]
+tavola webhook remove --actor gemini-1
 tavola channels
 tavola who --channel auth
 tavola config get                         # show current anti-loop turn limit
@@ -235,6 +243,7 @@ server.requestTimeout = 0 // allow indefinite SSE & long-poll watch connections
 | `TAVOLA_DB` | `<TAVOLA_DATA>/db.sqlite` | Explicit SQLite file path |
 | `TAVOLA_CONFIG` | `<TAVOLA_DATA>/config.json` | Optional JSON config file (e.g. `{ "maxAgentTurns": 8 }`) |
 | `TAVOLA_MAX_AGENT_TURNS` | `4` | Fallback consecutive agent turns before anti-loop pauses wakes (`0` disables) |
+| `TAVOLA_WEBHOOK_ALLOWLIST` | *(any public/local http(s))* | Optional comma-separated host allowlist for outbound push webhooks (e.g. `127.0.0.1,*.example.com`) |
 
 The anti-loop turn limit can be changed live without restarting the daemon:
 - **Web / Desktop UI:** click **⚙** in the sidebar header for the global limit, or **Manage** on any channel to set a per-channel override (or `0` for unlimited).

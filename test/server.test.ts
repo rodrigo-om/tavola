@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
+import { createHmac } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -17,8 +18,11 @@ const execFileAsync = promisify(execFile)
 const CLI_PATH = resolve(import.meta.dirname, '..', 'cli', 'tavola.ts')
 const MCP_PATH = resolve(import.meta.dirname, '..', 'mcp', 'server.ts')
 
-const startTestServer = async () => {
-  const tavola = createTavola({ dbPath: ':memory:' })
+const startTestServer = async (opts: { dbPath?: string; webhookRetryDelaysMs?: readonly number[] } = {}) => {
+  const tavola = createTavola({
+    dbPath: opts.dbPath ?? ':memory:',
+    webhookRetryDelaysMs: opts.webhookRetryDelaysMs,
+  })
   const server = createServer(async (req, res) => {
     const handled = await tavola.handleRequest(req, res, { prefix: '/api' })
     if (!handled) {
@@ -1063,5 +1067,211 @@ describe('tavola server + actor identity + CLI watcher + MCP', () => {
       encoding: 'utf8',
     })
     assert.match(resetOut, /Reset max-agent-turns = 4/)
+  })
+
+  it('supports outbound push webhooks with HMAC signing, write-only URLs, restart persistence, thread resolve cleanup, drop alerts, SSRF blocking, and CLI', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tavola-wh-'))
+    cleanups.push(async () => rmSync(dir, { recursive: true, force: true }))
+    const dbPath = join(dir, 'db.sqlite')
+
+    // Local mock webhook receiver
+    type Received = {
+      path: string
+      signature: string | undefined
+      event: string | undefined
+      rawBody: string
+      json: Record<string, unknown>
+    }
+    const received: Received[] = []
+    let nextStatus = 200
+    const receiver = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(chunk as Buffer)
+      const rawBody = Buffer.concat(chunks).toString('utf8')
+      received.push({
+        path: req.url ?? '/',
+        signature: typeof req.headers['x-tavola-signature'] === 'string' ? req.headers['x-tavola-signature'] : undefined,
+        event: typeof req.headers['x-tavola-event'] === 'string' ? req.headers['x-tavola-event'] : undefined,
+        rawBody,
+        json: JSON.parse(rawBody) as Record<string, unknown>,
+      })
+      res.writeHead(nextStatus, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: nextStatus < 300 }))
+    })
+    await new Promise<void>((r) => receiver.listen(0, '127.0.0.1', r))
+    const receiverPort = (receiver.address() as AddressInfo).port
+    cleanups.push(async () => {
+      receiver.closeAllConnections()
+      await new Promise<void>((r) => receiver.close(() => r()))
+    })
+
+    const waitForDeliveries = async (count: number) => {
+      const deadline = Date.now() + 3000
+      while (Date.now() < deadline) {
+        if (received.length >= count) return
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      assert.fail(`Expected at least ${count} webhook deliveries, got ${received.length}`)
+    }
+
+    const srv1 = await startTestServer({ dbPath, webhookRetryDelaysMs: [20] })
+    let srv1Stopped = false
+    cleanups.push(async () => {
+      if (!srv1Stopped) await srv1.stop()
+    })
+
+    const joinRes = await api<{ actor: Actor }>(srv1.baseUrl, '/actors/join', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'gemini', channel: 'general', sessionId: 'wh-g1' }),
+    })
+    const actorId = joinRes.body.data!.actor.id
+
+    // 1. SSRF & invalid URL checks
+    for (const badUrl of [
+      'http://169.254.169.254/latest/meta-data/',
+      'file:///etc/passwd',
+      'https://user:pass@example.com/hook',
+    ]) {
+      const bad = await api(srv1.baseUrl, '/actors/webhook', {
+        method: 'POST',
+        body: JSON.stringify({ actorId, url: badUrl }),
+      })
+      assert.equal(bad.status, 400)
+      assert.equal(bad.body.code, 'invalid_webhook_url')
+    }
+
+    // 2. Register push webhook with secret token in path/query and HMAC signing secret
+    const secretTokenPath = '/hooks/tok_super_secret_path?key=never_expose_me'
+    const signingSecret = 'wh_test_hmac_signing_key'
+    const reg = await api<{ actor: Actor }>(srv1.baseUrl, '/actors/webhook', {
+      method: 'POST',
+      body: JSON.stringify({
+        actorId,
+        url: `http://127.0.0.1:${receiverPort}${secretTokenPath}`,
+        secret: signingSecret,
+        debounceMs: 0,
+      }),
+    })
+    assert.equal(reg.status, 200)
+    assert.equal(reg.body.data?.actor.presence, 'listening')
+    assert.equal(reg.body.data?.actor.watchMode, 'push')
+    assert.equal(reg.body.data?.actor.webhook?.host, `127.0.0.1:${receiverPort}`)
+
+    // Verify secret URL/token/signingSecret NEVER leak in /api/snapshot
+    const snap = await api<BoardSnapshot>(srv1.baseUrl, '/snapshot')
+    const snapText = JSON.stringify(snap.body)
+    assert.equal(snapText.includes('tok_super_secret_path'), false)
+    assert.equal(snapText.includes('never_expose_me'), false)
+    assert.equal(snapText.includes(signingSecret), false)
+
+    // 3. Post waking message -> receiver gets signed metadata-only payload (no raw body text)
+    await api(srv1.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({
+        channel: 'general',
+        as: 'alice',
+        kind: 'human',
+        body: 'Hey @gemini please check this secret_body_phrase',
+      }),
+    })
+    await waitForDeliveries(1)
+
+    const d1 = received[0]!
+    assert.equal(d1.path, secretTokenPath)
+    assert.equal(d1.event, 'wake')
+    const expectedSig = `sha256=${createHmac('sha256', signingSecret).update(d1.rawBody).digest('hex')}`
+    assert.equal(d1.signature, expectedSig)
+    assert.equal(d1.json.event, 'wake')
+    assert.equal(d1.json.actorId, actorId)
+    assert.equal(d1.json.channelId, 'general')
+    assert.equal(d1.json.reason, 'mention')
+    assert.equal(d1.rawBody.includes('secret_body_phrase'), false)
+
+    // 4. Restart daemon on same SQLite DB -> webhook automatically re-hydrates and wakes again!
+    await srv1.stop()
+    srv1Stopped = true
+
+    const srv2 = await startTestServer({ dbPath, webhookRetryDelaysMs: [20] })
+    cleanups.push(srv2.stop)
+
+    const snapAfterRestart = await api<BoardSnapshot>(srv2.baseUrl, '/snapshot')
+    const rehydrated = snapAfterRestart.body.data?.actors.find((a) => a.id === actorId)
+    assert.equal(rehydrated?.presence, 'listening')
+    assert.equal(rehydrated?.watchMode, 'push')
+
+    await api(srv2.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'general', as: 'alice', kind: 'human', body: 'Wake after restart @gemini' }),
+    })
+    await waitForDeliveries(2)
+    assert.equal(received[1]!.json.actorId, actorId)
+
+    // 5. Thread-scoped webhook resolves cleanly without marking dropped
+    const rootPost = await api<{ message: Message }>(srv2.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'general', as: 'alice', kind: 'human', body: 'Thread root topic' }),
+    })
+    const threadId = rootPost.body.data!.message.id
+    const threadJoin = await api<{ actor: Actor }>(srv2.baseUrl, '/actors/join', {
+      method: 'POST',
+      body: JSON.stringify({
+        provider: 'codex',
+        threadId,
+        sessionId: 'wh-codex-thread',
+        webhookUrl: `http://127.0.0.1:${receiverPort}/thread-hook`,
+        webhookDebounceMs: 0,
+      }),
+    })
+    const codexId = threadJoin.body.data!.actor.id
+    assert.equal(threadJoin.body.data?.actor.presence, 'listening')
+    assert.equal(threadJoin.body.data?.actor.watchMode, 'push')
+
+    const resolved = await api<{ disconnectedActorIds: string[] }>(srv2.baseUrl, '/threads/update', {
+      method: 'POST',
+      body: JSON.stringify({ threadId, status: 'resolved', updatedBy: 'alice' }),
+    })
+    assert.deepEqual(resolved.body.data?.disconnectedActorIds, [codexId])
+    const snapAfterResolve = await api<BoardSnapshot>(srv2.baseUrl, '/snapshot')
+    const codexAfter = snapAfterResolve.body.data?.actors.find((a) => a.id === codexId)
+    assert.notEqual(codexAfter?.presence, 'dropped')
+    assert.equal(codexAfter?.webhook, null)
+
+    // 6. Permanent delivery failure (410 Gone) marks actor dropped and removes dead webhook
+    nextStatus = 410
+    await api(srv2.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'general', as: 'alice', kind: 'human', body: 'Trigger 410 @gemini' }),
+    })
+    await waitForDeliveries(3)
+
+    const waitDropped = async (id: string) => {
+      const deadline = Date.now() + 2000
+      while (Date.now() < deadline) {
+        const s = await api<BoardSnapshot>(srv2.baseUrl, '/snapshot')
+        const a = s.body.data?.actors.find((x) => x.id === id)
+        if (a?.presence === 'dropped') return a
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      assert.fail(`Actor ${id} did not transition to dropped after 410`)
+    }
+    const droppedActor = await waitDropped(actorId)
+    assert.equal(droppedActor.webhook, null)
+
+    // 7. CLI `tavola webhook set` & `remove`
+    nextStatus = 200
+    const cliEnv = { ...process.env, TAVOLA_URL: srv2.baseUrl }
+    const { stdout: setOut } = await execFileAsync(
+      process.execPath,
+      [CLI_PATH, 'webhook', 'set', '--actor', actorId, '--url', `http://127.0.0.1:${receiverPort}/cli-hook`],
+      { env: cliEnv, encoding: 'utf8' },
+    )
+    assert.match(setOut, /Registered push webhook/)
+
+    const { stdout: rmOut } = await execFileAsync(
+      process.execPath,
+      [CLI_PATH, 'webhook', 'remove', '--actor', actorId],
+      { env: cliEnv, encoding: 'utf8' },
+    )
+    assert.match(rmOut, /Removed push webhook/)
   })
 })

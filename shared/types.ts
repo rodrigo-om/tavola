@@ -4,6 +4,20 @@ export type Provider = 'human' | 'claude' | 'codex' | 'gemini' | 'other'
 
 export type PresenceState = 'listening' | 'active' | 'idle' | 'dropped'
 
+export type WatchMode = 'none' | 'poll' | 'push'
+
+export type ActorWebhookInfo = {
+  /** Safe hostname:port summary (never includes path, query string, or secret token). */
+  host: string
+  channelFilter: string | null
+  threadFilter: string | null
+  watchAll: boolean
+  debounceMs: number
+  lastDeliveredAt: number | null
+  lastStatus: number | null
+  lastError: string
+}
+
 export type ChannelKind = 'channel' | 'dm'
 
 export type ThreadStatus = 'open' | 'resolved'
@@ -67,7 +81,9 @@ export type Actor = {
   threads: readonly ThreadMembership[]
   lastCursor: number
   presence: PresenceState
+  watchMode: WatchMode
   listeningOn: readonly string[]
+  webhook: ActorWebhookInfo | null
   lastSeenAt: number
   joinedAt: number
 }

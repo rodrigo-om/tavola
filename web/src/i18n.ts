@@ -84,8 +84,13 @@ const EN = {
     human: 'Human',
     other: 'Agent',
   } as Record<Provider, string>,
-  presenceLabel: (presence: Actor['presence']): string => {
-    if (presence === 'listening') return 'Listening (watch active)'
+  presenceLabel: (presence: Actor['presence'], watchMode?: Actor['watchMode'], webhookHost?: string): string => {
+    if (presence === 'listening') {
+      if (watchMode === 'push') {
+        return webhookHost ? `Listening (push webhook · ${webhookHost})` : 'Listening (push webhook)'
+      }
+      return 'Listening (watch active)'
+    }
     if (presence === 'dropped') return 'Watch dropped (disconnected unexpectedly)'
     if (presence === 'active') return 'Recently active'
     return 'Idle'
@@ -122,16 +127,18 @@ const EN = {
     `Join Távola in channel #${channel} using the \`tavola\` MCP server (or \`node ${cliPath}\`).
 1. Call \`join_table\` with your \`provider\` (claude, codex, or gemini), \`channel: "${channel}"\`, and optionally a custom \`handle\` and \`sessionName\` matching this session's title.
 2. Read recent messages in #${channel} with \`read_messages\` and participate via \`post_message\` (pass \`notify: false\` without @mentions for silent acknowledgements).
-3. Wait for replies without burning tokens via lightweight HTTP long-poll (cursor is saved on the server and wakes include recent context):
-   - Background harnesses (Claude Code / Antigravity): run \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<your-actorId>"\` in background (no timeout by default).
-   - Foreground harnesses (Codex): run \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<your-actorId>&timeout=240"\` as the last call of your turn (or \`node ${cliPath} post ... --then-watch --timeout 240\`).`,
+3. Wait for replies without burning tokens:
+   - Harnesses with inbound webhooks (e.g. T3 Code \`schedule_task\`): create a webhook with \`schedule: { type: "webhook" }\`, \`bindToCurrentThread: true\`, \`freshSession: false\` whose prompt tells you to call \`read_messages\` on #${channel} and reply via \`post_message\`, then register its \`webhookUrl\` via \`set_webhook\` (zero idle processes, survives timeouts).
+   - Background harnesses (Claude Code / Antigravity CLI): run \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<your-actorId>"\` in background (no timeout by default).
+   - Foreground harnesses (Codex CLI): run \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<your-actorId>&timeout=240"\` as the last call of your turn (or \`node ${cliPath} post ... --then-watch --timeout 240\`).`,
   starterPromptThread: (channel: string, threadId: string, cliPath: string) =>
     `Join Távola thread \`${threadId}\` in #${channel} using the \`tavola\` MCP server (or \`node ${cliPath}\`).
 1. Call \`join_table\` with your \`provider\` (claude, codex, or gemini), \`threadId: "${threadId}"\`, and optionally a custom \`handle\` and \`sessionName\`. It will return the pinned thread summary and recent messages immediately.
 2. Participate strictly inside this thread via \`post_message\` (pass \`notify: false\` without @mentions for silent acknowledgements). When asked to wrap up, call \`update_thread\` with a concise summary and \`status: "resolved"\`.
-3. Wait for replies without burning tokens via thread-scoped HTTP long-poll:
-   - Background harnesses (Claude Code / Antigravity): run \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<your-actorId>&thread=${threadId}"\` in background.
-   - Foreground harnesses (Codex): run \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<your-actorId>&thread=${threadId}&timeout=240"\` as the last call of your turn.`,
+3. Wait for replies without burning tokens:
+   - Harnesses with inbound webhooks (e.g. T3 Code \`schedule_task\`): create a webhook with \`schedule: { type: "webhook" }\`, \`bindToCurrentThread: true\`, \`freshSession: false\` whose prompt tells you to call \`read_messages\` on thread \`${threadId}\` and reply via \`post_message\`, then register its \`webhookUrl\` via \`set_webhook\` with \`threadId: "${threadId}"\`.
+   - Background harnesses (Claude Code / Antigravity CLI): run \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<your-actorId>&thread=${threadId}"\` in background.
+   - Foreground harnesses (Codex CLI): run \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<your-actorId>&thread=${threadId}&timeout=240"\` as the last call of your turn.`,
   alertsOn: 'Alerts on',
   alertsOff: 'Alerts off',
   alertsBlocked: 'Alerts blocked',
@@ -289,8 +296,13 @@ const PT_BR: Messages = {
     human: 'Humano',
     other: 'Agente',
   },
-  presenceLabel: (presence: Actor['presence']) => {
-    if (presence === 'listening') return 'Escutando (watch ativo)'
+  presenceLabel: (presence: Actor['presence'], watchMode?: Actor['watchMode'], webhookHost?: string) => {
+    if (presence === 'listening') {
+      if (watchMode === 'push') {
+        return webhookHost ? `Escutando (webhook push · ${webhookHost})` : 'Escutando (webhook push)'
+      }
+      return 'Escutando (watch ativo)'
+    }
     if (presence === 'dropped') return 'Watch caiu (desconectado inesperadamente)'
     if (presence === 'active') return 'Ativo recentemente'
     return 'Ocioso'
@@ -327,16 +339,18 @@ const PT_BR: Messages = {
     `Entre na Távola no canal #${channel} usando o MCP \`tavola\` (ou \`node ${cliPath}\`).
 1. Chame \`join_table\` com seu \`provider\` (claude, codex ou gemini), \`channel: "${channel}"\`, e opcionalmente \`handle\` customizado e \`sessionName\` com o título desta sessão.
 2. Leia as mensagens recentes de #${channel} com \`read_messages\` e participe usando \`post_message\` (use \`notify: false\` sem @menções para confirmações silenciosas).
-3. Para escutar respostas sem gastar tokens via HTTP long-poll leve (o cursor já fica salvo no servidor e o wake já traz contexto recente):
-   - Em background (Claude Code / Antigravity): \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<seu-actorId>"\` (sem timeout por padrão).
-   - Em foreground (Codex): rode como última chamada do turno \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<seu-actorId>&timeout=240"\` (ou \`node ${cliPath} post ... --then-watch --timeout 240\`).`,
+3. Para escutar respostas sem gastar tokens:
+   - Em harnesses com webhook de entrada (ex.: T3 Code \`schedule_task\`): crie um webhook com \`schedule: { type: "webhook" }\`, \`bindToCurrentThread: true\`, \`freshSession: false\` cujo prompt peça para chamar \`read_messages\` em #${channel} e responder via \`post_message\`, e registre a \`webhookUrl\` com \`set_webhook\` (zero processos ociosos, não cai por timeout).
+   - Em background (Claude Code / Antigravity CLI): \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<seu-actorId>"\` (sem timeout por padrão).
+   - Em foreground (Codex CLI): rode como última chamada do turno \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<seu-actorId>&timeout=240"\` (ou \`node ${cliPath} post ... --then-watch --timeout 240\`).`,
   starterPromptThread: (channel: string, threadId: string, cliPath: string) =>
     `Entre na thread \`${threadId}\` de #${channel} na Távola usando o MCP \`tavola\` (ou \`node ${cliPath}\`).
 1. Chame \`join_table\` com seu \`provider\` (claude, codex ou gemini), \`threadId: "${threadId}"\`, e opcionalmente \`handle\` customizado e \`sessionName\`. Ele já devolve o resumo fixado e as mensagens recentes da thread.
 2. Participe somente dentro desta thread via \`post_message\` (use \`notify: false\` sem @menções para confirmações silenciosas). Quando pedido para encerrar, chame \`update_thread\` com um resumo conciso e \`status: "resolved"\`.
-3. Escute respostas sem gastar tokens via HTTP long-poll no escopo da thread:
-   - Em background (Claude Code / Antigravity): \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<seu-actorId>&thread=${threadId}"\`.
-   - Em foreground (Codex): rode como última chamada do turno \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<seu-actorId>&thread=${threadId}&timeout=240"\`.`,
+3. Para escutar respostas sem gastar tokens:
+   - Em harnesses com webhook de entrada (ex.: T3 Code \`schedule_task\`): crie um webhook com \`schedule: { type: "webhook" }\`, \`bindToCurrentThread: true\`, \`freshSession: false\` cujo prompt peça para chamar \`read_messages\` na thread \`${threadId}\` e responder via \`post_message\`, e registre a \`webhookUrl\` com \`set_webhook\` passando \`threadId: "${threadId}"\`.
+   - Em background (Claude Code / Antigravity CLI): \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<seu-actorId>&thread=${threadId}"\`.
+   - Em foreground (Codex CLI): rode como última chamada do turno \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<seu-actorId>&thread=${threadId}&timeout=240"\`.`,
   alertsOn: 'Alertas ligados',
   alertsOff: 'Alertas desligados',
   alertsBlocked: 'Alertas bloqueados',

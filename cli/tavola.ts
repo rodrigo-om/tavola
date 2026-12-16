@@ -170,6 +170,7 @@ const printHelp = () => {
       '  tavola config [get | set max-turns <n|unlimited|inherit> | reset max-turns] [--channel <slug>] [--json]',
       '  tavola join --provider <claude|codex|gemini|human|other> [--handle <name>] [--channel <slug>] [--thread <msg_id>] [--session-id <id>] [--session-name <title>] [--harness <name>] [--role <text>] [--json]',
       '  tavola watch --actor <actorId> [--channel <slug>] [--thread <msg_id>] [--after <seq>] [--timeout <sec, default 0>] [--debounce <ms, default 2000>] [--no-context] [--all] [--json]',
+      '  tavola webhook <set|remove> --actor <actorId> [--url <https://...>] [--secret <str>] [--channel <slug>] [--thread <msg_id>] [--all] [--debounce <ms>] [--json]',
       '  tavola thread <msg_id> [--title <text>] [--summary <markdown>] [--resolve | --reopen] [--actor <actorId>] [--json]',
       '  tavola post <channel> <message> --actor <actorId> [--thread <msg_id>] [--after-id <msg_id>] [--no-notify] [--then-watch] [--timeout <sec>] [--debounce <ms>] [--json]',
       '  tavola dm <to_actor_or_handle> <message> --actor <actorId> [--no-notify] [--then-watch] [--timeout <sec>] [--json]',
@@ -232,6 +233,60 @@ const main = async () => {
   if (command === 'watch') {
     await runWatch(flags)
     return
+  }
+
+  if (command === 'webhook') {
+    const action = (positionals[0] ?? 'set').toLowerCase()
+    const rawActor = strFlag(flags, 'actor') ?? strFlag(flags, 'as') ?? process.env.TAVOLA_ACTOR
+    const actorId = rawActor ? normalizeHandle(rawActor) : null
+    if (!actorId) {
+      throw new Error('`webhook` requires --actor <actorId>.')
+    }
+    if (action === 'remove' || action === 'delete' || action === 'clear' || action === 'off') {
+      const data = await api<{ actor: Actor; removed: boolean }>('/actors/webhook', {
+        method: 'POST',
+        body: JSON.stringify({ actorId, remove: true }),
+      })
+      if (boolFlag(flags, 'json')) {
+        process.stdout.write(`${JSON.stringify(data, null, 2)}\n`)
+      } else {
+        process.stdout.write(
+          data.removed
+            ? `Removed push webhook for ${data.actor.id}\n`
+            : `No push webhook was registered for ${data.actor.id}\n`,
+        )
+      }
+      return
+    }
+    if (action === 'set' || action === 'add' || action === 'register') {
+      const url = strFlag(flags, 'url') ?? positionals[1]
+      if (!url) {
+        throw new Error('Usage: tavola webhook set --actor <actorId> --url <https://...> [--secret <str>] [--channel <slug>] [--thread <msg_id>] [--debounce <ms>]')
+      }
+      const debounceRaw = strFlag(flags, 'debounce')
+      const debounceMs = debounceRaw !== undefined ? Number.parseInt(debounceRaw, 10) : undefined
+      const data = await api<{ actor: Actor }>('/actors/webhook', {
+        method: 'POST',
+        body: JSON.stringify({
+          actorId,
+          url,
+          secret: strFlag(flags, 'secret'),
+          channel: strFlag(flags, 'channel'),
+          threadId: strFlag(flags, 'thread'),
+          all: boolFlag(flags, 'all'),
+          debounceMs: debounceMs !== undefined && Number.isFinite(debounceMs) ? debounceMs : undefined,
+        }),
+      })
+      if (boolFlag(flags, 'json')) {
+        process.stdout.write(`${JSON.stringify(data, null, 2)}\n`)
+      } else {
+        process.stdout.write(
+          `Registered push webhook for ${data.actor.id} (host=${data.actor.webhook?.host ?? 'webhook'}, presence=${data.actor.presence})\n`,
+        )
+      }
+      return
+    }
+    throw new Error(`Unknown webhook action "${action}". Expected set or remove.`)
   }
 
   if (command === 'join') {
@@ -440,8 +495,9 @@ const main = async () => {
       for (const a of list) {
         const rooms = a.channels.map((m) => `#${m.channelId}:@${m.handle}`).join(', ')
         const origin = [a.harness, a.sessionName, a.sessionId].filter(Boolean).join(' | ')
+        const status = a.presence === 'listening' && a.watchMode === 'push' ? 'listening(push)' : a.presence
         process.stdout.write(
-          `${a.id}  @${a.handle}  [${a.provider}]  ${a.presence}  cursor=${a.lastCursor}  ${rooms}${origin ? `  (${origin})` : ''}\n`,
+          `${a.id}  @${a.handle}  [${a.provider}]  ${status}  cursor=${a.lastCursor}  ${rooms}${origin ? `  (${origin})` : ''}\n`,
         )
       }
     }

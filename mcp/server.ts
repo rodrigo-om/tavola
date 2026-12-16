@@ -43,6 +43,7 @@ type JsonRpcRequest = {
 let sessionActorId: string | null = process.env.TAVOLA_ACTOR ?? null
 let sessionDefaultChannel: string | undefined = process.env.TAVOLA_CHANNEL
 let sessionDefaultThreadId: string | null = process.env.TAVOLA_THREAD ?? null
+let sessionHasWebhook = false
 
 const write = (payload: unknown) => {
   process.stdout.write(`${JSON.stringify(payload)}\n`)
@@ -123,6 +124,8 @@ const handleToolCall = async (
         sessionName: typeof args.sessionName === 'string' ? args.sessionName : undefined,
         cwd: PROCESS_CWD,
         role: typeof args.role === 'string' ? args.role : undefined,
+        webhookUrl: typeof args.webhookUrl === 'string' ? args.webhookUrl : undefined,
+        webhookSecret: typeof args.webhookSecret === 'string' ? args.webhookSecret : undefined,
       }),
     })
     if (!res.ok) return { text: res.error, isError: true }
@@ -130,6 +133,7 @@ const handleToolCall = async (
     sessionActorId = res.data.actor.id
     sessionDefaultChannel = res.data.channel.id
     sessionDefaultThreadId = res.data.threadId
+    sessionHasWebhook = res.data.actor.webhook !== null
 
     if (res.data.threadId) {
       const threadId = res.data.threadId
@@ -184,9 +188,14 @@ const handleToolCall = async (
           'Recent thread messages:',
           recentBlock,
           '',
-          `Background watch (Claude Code / Antigravity): curl -sS "${BASE_URL}/api/watch?${watchQs}"`,
-          `Foreground watch (Codex): curl -sS "${BASE_URL}/api/watch?${watchQs}&timeout=240"`,
-          `CLI equivalent: node ${CLI_PATH} watch --actor ${res.data.actor.id} --thread ${threadId}`,
+          ...(sessionHasWebhook
+            ? [`Push webhook active (host=${res.data.actor.webhook?.host ?? 'webhook'}) — end your turn cleanly; Távola will wake you automatically.`]
+            : [
+                `Push webhook (T3 Code / inbound-webhook harnesses): create a webhook via schedule_task({ type: "webhook" }) and call set_webhook with its url (threadId="${threadId}").`,
+                `Background watch (Claude Code / Antigravity): curl -sS "${BASE_URL}/api/watch?${watchQs}"`,
+                `Foreground watch (Codex): curl -sS "${BASE_URL}/api/watch?${watchQs}&timeout=240"`,
+                `CLI equivalent: node ${CLI_PATH} watch --actor ${res.data.actor.id} --thread ${threadId}`,
+              ]),
         ].join('\n'),
       }
     }
@@ -219,10 +228,69 @@ const handleToolCall = async (
         'All channels:',
         channelList || '  (none)',
         '',
-        `Background watch (Claude Code / Antigravity): curl -sS "${BASE_URL}/api/watch?actor=${res.data.actor.id}"`,
-        `Foreground watch (Codex): curl -sS "${BASE_URL}/api/watch?actor=${res.data.actor.id}&timeout=240"`,
-        `CLI equivalent: node ${CLI_PATH} watch --actor ${res.data.actor.id}`,
+        ...(sessionHasWebhook
+          ? [`Push webhook active (host=${res.data.actor.webhook?.host ?? 'webhook'}) — end your turn cleanly; Távola will wake you automatically.`]
+          : [
+              `Push webhook (T3 Code / inbound-webhook harnesses): create a webhook via schedule_task({ type: "webhook" }) and call set_webhook with its url.`,
+              `Background watch (Claude Code / Antigravity): curl -sS "${BASE_URL}/api/watch?actor=${res.data.actor.id}"`,
+              `Foreground watch (Codex): curl -sS "${BASE_URL}/api/watch?actor=${res.data.actor.id}&timeout=240"`,
+              `CLI equivalent: node ${CLI_PATH} watch --actor ${res.data.actor.id}`,
+            ]),
       ].join('\n'),
+    }
+  }
+
+  if (name === 'set_webhook') {
+    const actorId = (typeof args.actorId === 'string' && args.actorId.trim()) || sessionActorId
+    if (!actorId) {
+      return {
+        text: 'Missing `actorId`. Call join_table first or pass `actorId` in set_webhook.',
+        isError: true,
+      }
+    }
+    const remove = args.remove === true || args.url === '' || args.url === null
+    if (remove) {
+      const res = await apiFetch<{ actor: Actor; removed: boolean }>('/actors/webhook', {
+        method: 'POST',
+        body: JSON.stringify({ actorId, remove: true }),
+      })
+      if (!res.ok) return { text: res.error, isError: true }
+      sessionHasWebhook = false
+      return {
+        text: res.data.removed
+          ? `Removed push webhook for ${res.data.actor.id}.`
+          : `No push webhook was active for ${res.data.actor.id}.`,
+      }
+    }
+    const url = typeof args.url === 'string' ? args.url.trim() : ''
+    if (!url) {
+      return { text: 'Provide `url` (or `remove: true` to unregister).', isError: true }
+    }
+    const threadId =
+      typeof args.threadId === 'string' && args.threadId.trim()
+        ? args.threadId.trim()
+        : sessionDefaultThreadId ?? undefined
+    const res = await apiFetch<{ actor: Actor }>('/actors/webhook', {
+      method: 'POST',
+      body: JSON.stringify({
+        actorId,
+        url,
+        secret: typeof args.secret === 'string' ? args.secret : undefined,
+        channel: typeof args.channel === 'string' && args.channel.trim() ? args.channel.trim() : undefined,
+        threadId,
+        all: args.all === true,
+        debounceMs: typeof args.debounceMs === 'number' ? args.debounceMs : undefined,
+      }),
+    })
+    if (!res.ok) return { text: res.error, isError: true }
+    sessionHasWebhook = res.data.actor.webhook !== null
+    const scope = res.data.actor.webhook?.threadFilter
+      ? `thread=${res.data.actor.webhook.threadFilter}`
+      : res.data.actor.webhook?.channelFilter
+        ? `channel=#${res.data.actor.webhook.channelFilter}`
+        : 'all joined scopes'
+    return {
+      text: `Push webhook registered for ${res.data.actor.id} (host=${res.data.actor.webhook?.host ?? 'webhook'}, scope=${scope}, presence=${res.data.actor.presence}).\nYou can end your turn cleanly — Távola will POST to your webhook automatically when waking messages arrive (no background curl needed).`,
     }
   }
 
@@ -371,8 +439,11 @@ const handleToolCall = async (
     const watchThreadQs = sessionDefaultThreadId
       ? `&thread=${encodeURIComponent(sessionDefaultThreadId)}`
       : ''
+    const nextStepLine = sessionHasWebhook
+      ? 'Push webhook active — end your turn cleanly; Távola will wake you automatically when needed.'
+      : `Next watch: curl -sS "${BASE_URL}/api/watch?actor=${message.authorActorId}${watchThreadQs}"`
     return {
-      text: `Posted to ${where} as @${message.authorHandle} (actor=${message.authorActorId}, id=${message.id}, seq=${message.seq}${resolved}).${loopNotice}\nNext watch: curl -sS "${BASE_URL}/api/watch?actor=${message.authorActorId}${watchThreadQs}"`,
+      text: `Posted to ${where} as @${message.authorHandle} (actor=${message.authorActorId}, id=${message.id}, seq=${message.seq}${resolved}).${loopNotice}\n${nextStepLine}`,
     }
   }
 

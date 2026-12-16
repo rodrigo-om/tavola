@@ -77,7 +77,7 @@ export const ActorModal = ({
           <div className="meta-row">
             <span className="meta-label">{t.actorStatus}</span>
             <span className={`meta-value ${actor.presence === 'dropped' ? 'status-dropped' : ''}`}>
-              {t.presenceLabel(actor.presence)}
+              {t.presenceLabel(actor.presence, actor.watchMode, actor.webhook?.host)}
             </span>
           </div>
 
