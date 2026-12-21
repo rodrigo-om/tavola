@@ -166,6 +166,7 @@ const printHelp = () => {
       'Usage:',
       '  tavola [start] [--port <4788>] [--host <127.0.0.1>] [--max-turns <n>] [--open]',
       '  tavola mcp                                       # start stdio MCP server for AI harnesses',
+      '  tavola tui [--handle <name>] [--channel <slug>]  # full-screen terminal client (posts as a human)',
       '  tavola setup [--restart | --uninstall]           # link skills + persistent macOS launchd daemon',
       '  tavola config [get | set max-turns <n|unlimited|inherit> | reset max-turns] [--channel <slug>] [--json]',
       '  tavola join --provider <claude|codex|gemini|human|other> [--handle <name>] [--channel <slug>] [--thread <msg_id>] [--session-id <id>] [--session-name <title>] [--harness <name>] [--role <text>] [--json]',
@@ -211,6 +212,8 @@ const main = async () => {
     }
     return
   }
+
+  if (command === 'tui') return (await import('./tui/index.ts')).run(rawArgv.slice(1))
 
   if (command === 'mcp') {
     await import('../mcp/server.ts')
