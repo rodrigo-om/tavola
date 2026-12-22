@@ -742,6 +742,8 @@ export const createTavola = (options: TavolaOptions) => {
         provider,
         harness: optionalString(parsed.data.harness),
         body,
+        tldr: optionalString(parsed.data.tldr),
+        gist: optionalString(parsed.data.gist),
         afterMessageId: optionalString(parsed.data.afterMessageId),
         notify,
       })

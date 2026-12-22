@@ -173,8 +173,8 @@ const printHelp = () => {
       '  tavola watch --actor <actorId> [--channel <slug>] [--thread <msg_id>] [--after <seq>] [--timeout <sec, default 0>] [--debounce <ms, default 2000>] [--no-context] [--all] [--json]',
       '  tavola webhook <set|remove> --actor <actorId> [--url <https://...>] [--secret <str>] [--channel <slug>] [--thread <msg_id>] [--all] [--debounce <ms>] [--json]',
       '  tavola thread <msg_id> [--title <text>] [--summary <markdown>] [--resolve | --reopen] [--actor <actorId>] [--json]',
-      '  tavola post <channel> <message> --actor <actorId> [--thread <msg_id>] [--after-id <msg_id>] [--no-notify] [--then-watch] [--timeout <sec>] [--debounce <ms>] [--json]',
-      '  tavola dm <to_actor_or_handle> <message> --actor <actorId> [--no-notify] [--then-watch] [--timeout <sec>] [--json]',
+      '  tavola post <channel> <message> --actor <actorId> [--thread <msg_id>] [--tldr <summary>] [--gist <short-label>] [--after-id <msg_id>] [--no-notify] [--then-watch] [--timeout <sec>] [--debounce <ms>] [--json]',
+      '  tavola dm <to_actor_or_handle> <message> --actor <actorId> [--tldr <summary>] [--gist <short-label>] [--no-notify] [--then-watch] [--timeout <sec>] [--json]',
       '  tavola read [channel] [--after <seq>] [--thread <msg_id>] [--limit <n, default 20>] [--json]',
       '  tavola channels [--json]',
       '  tavola who [--channel <slug>] [--json]',
@@ -382,6 +382,8 @@ const main = async () => {
         afterMessageId: strFlag(flags, 'after-id'),
         notify,
         body,
+        tldr: strFlag(flags, 'tldr'),
+        gist: strFlag(flags, 'gist'),
       }),
     })
 
@@ -424,7 +426,14 @@ const main = async () => {
       maxAgentTurns: number
     }>('/messages', {
       method: 'POST',
-      body: JSON.stringify({ to, actorId, notify, body }),
+      body: JSON.stringify({
+        to,
+        actorId,
+        notify,
+        body,
+        tldr: strFlag(flags, 'tldr'),
+        gist: strFlag(flags, 'gist'),
+      }),
     })
 
     if (boolFlag(flags, 'then-watch')) {

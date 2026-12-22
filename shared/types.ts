@@ -22,6 +22,15 @@ export type ChannelKind = 'channel' | 'dm'
 
 export type ThreadStatus = 'open' | 'resolved'
 
+/**
+ * Semantic zoom levels for reading conversations:
+ * 1 = Map (topics / threads / exchange beats)
+ * 2 = Scan (ultra-short 1-line gist pills)
+ * 3 = TL;DR (dense ~240-char summaries prioritizing questions & decisions)
+ * 4 = Full (complete verbatim Markdown)
+ */
+export type ZoomLevel = 1 | 2 | 3 | 4
+
 export type ChannelMembership = {
   channelId: string
   handle: string
@@ -98,6 +107,10 @@ export type Message = {
   authorKind: ParticipantKind
   authorProvider: Provider
   body: string
+  /** Optional ~240-char human-oriented summary prioritizing questions, decisions, and key findings. */
+  tldr: string
+  /** Optional ultra-short 1-line stance/action label (~60-80 chars) for zoomed-out scanning. */
+  gist: string
   mentions: readonly string[]
   mentionedActorIds: readonly string[]
   notify: boolean

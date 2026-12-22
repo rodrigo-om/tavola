@@ -1,8 +1,8 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { exportFilename, exportToMarkdown } from '../../shared/export.ts'
 import { isDmChannelId, normalizeHandle } from '../../shared/protocol.ts'
 import { groupChannelThreads, threadUnreadCount } from '../../shared/threads.ts'
-import type { Actor, BoardEvent, BoardSettings, Channel, Message, Provider, ThreadMeta } from '../../shared/types.ts'
+import type { Actor, BoardEvent, BoardSettings, Channel, Message, Provider, ThreadMeta, ZoomLevel } from '../../shared/types.ts'
 import { ActorModal } from './ActorModal.tsx'
 import { createClient } from './api.ts'
 import type { ServerInfo } from './api.ts'
@@ -24,6 +24,7 @@ import { getMessages, loadInitialLocale } from './i18n.ts'
 import type { Locale } from './i18n.ts'
 import { renderMarkdown } from './markdown.ts'
 import { ProviderIcon } from './ProviderIcon.tsx'
+import { SemanticFeed } from './SemanticFeed.tsx'
 import { SettingsModal } from './SettingsModal.tsx'
 import { TavolaLogo } from './TavolaLogo.tsx'
 import { ThreadMenu } from './ThreadMenu.tsx'
@@ -132,10 +133,17 @@ export const App = () => {
   )
   const [theme, setTheme] = useState<'system' | 'dark' | 'light'>('system')
   const [locale, setLocale] = useState<Locale>(loadInitialLocale)
+  const [zoomLevel, setZoomLevel] = useState<ZoomLevel>(4)
+  const [expandedInlineIds, setExpandedInlineIds] = useState<Set<string>>(() => new Set())
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null)
   const t = getMessages(locale)
 
   const feedRef = useRef<HTMLDivElement | null>(null)
   const threadActionsRef = useRef<HTMLDivElement | null>(null)
+  const zoomLevelRef = useRef<ZoomLevel>(zoomLevel)
+  zoomLevelRef.current = zoomLevel
+  const pendingZoomAnchorRef = useRef<{ id: string; offsetTop: number } | null>(null)
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const activeChannelRef = useRef(activeChannelId)
   activeChannelRef.current = activeChannelId
   const normalizedMe = normalizeHandle(myHandle) ?? serverInfo?.defaultHandle ?? 'human'
@@ -204,7 +212,196 @@ export const App = () => {
   useEffect(() => {
     setThreadActionsOpen(false)
     setMobileSummaryExpanded(false)
+    setExpandedInlineIds(new Set())
   }, [activeChannelId, activeThreadId])
+
+  const captureZoomAnchor = (focalClientY?: number): { id: string; offsetTop: number } | null => {
+    const feed = feedRef.current
+    if (!feed) return null
+    const feedRect = feed.getBoundingClientRect()
+    const targetY = focalClientY ?? feedRect.top + feedRect.height * 0.38
+    const nodes = feed.querySelectorAll<HTMLElement>('[data-zoom-anchor]')
+    let best: { id: string; offsetTop: number; dist: number } | null = null
+    for (const el of nodes) {
+      const id = el.dataset.zoomAnchor
+      if (!id) continue
+      const rect = el.getBoundingClientRect()
+      if (rect.bottom < feedRect.top || rect.top > feedRect.bottom) continue
+      const center = (rect.top + rect.bottom) / 2
+      const dist = Math.abs(center - targetY)
+      if (!best || dist < best.dist) {
+        best = { id, offsetTop: rect.top - feedRect.top, dist }
+      }
+    }
+    return best ? { id: best.id, offsetTop: best.offsetTop } : null
+  }
+
+  const changeZoomLevel = (
+    nextLevel: ZoomLevel,
+    opts?: { focalClientY?: number; anchorId?: string; flash?: boolean },
+  ) => {
+    const clamped = Math.max(1, Math.min(4, nextLevel)) as ZoomLevel
+    const feed = feedRef.current
+    if (opts?.anchorId) {
+      const targetOffset = feed ? Math.min(110, feed.clientHeight * 0.22) : 80
+      pendingZoomAnchorRef.current = { id: opts.anchorId, offsetTop: targetOffset }
+    } else if (clamped !== zoomLevelRef.current) {
+      pendingZoomAnchorRef.current = captureZoomAnchor(opts?.focalClientY)
+    }
+    if (opts?.flash && opts.anchorId) {
+      setHighlightedMessageId(opts.anchorId)
+      if (flashTimerRef.current) clearTimeout(flashTimerRef.current)
+      flashTimerRef.current = setTimeout(() => setHighlightedMessageId(null), 1400)
+    }
+    if (clamped !== zoomLevelRef.current) {
+      setZoomLevel(clamped)
+    } else if (opts?.anchorId && feed) {
+      // Already at target zoom level — still scroll cleanly to anchor.
+      const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(opts.anchorId) : opts.anchorId
+      const target = feed.querySelector<HTMLElement>(`[data-zoom-anchor="${escaped}"]`)
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }
+    }
+  }
+
+  const toggleInlineExpand = (messageId: string) => {
+    setExpandedInlineIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(messageId)) next.delete(messageId)
+      else next.add(messageId)
+      return next
+    })
+  }
+
+  const zoomToMessage = (messageId: string, threadRootId?: string) => {
+    if (threadRootId) {
+      setCollapsedThreads((prev) => {
+        if (prev[threadRootId] === undefined) return prev
+        const next = { ...prev }
+        delete next[threadRootId]
+        return next
+      })
+    }
+    changeZoomLevel(4, { anchorId: messageId, flash: true })
+  }
+
+  // Restore scroll anchor synchronously after zoom-level DOM change so the user never loses their place.
+  useLayoutEffect(() => {
+    const pending = pendingZoomAnchorRef.current
+    if (!pending) return
+    pendingZoomAnchorRef.current = null
+    const feed = feedRef.current
+    if (!feed) return
+
+    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(pending.id) : pending.id
+    let target = feed.querySelector<HTMLElement>(`[data-zoom-anchor="${escaped}"]`)
+    if (!target) {
+      const groups = feed.querySelectorAll<HTMLElement>('[data-zoom-ids]')
+      for (const g of groups) {
+        const ids = (g.dataset.zoomIds ?? '').split(',')
+        if (ids.includes(pending.id)) {
+          target = g
+          break
+        }
+      }
+    }
+    if (!target) return
+    const feedRect = feed.getBoundingClientRect()
+    const targetRect = target.getBoundingClientRect()
+    const delta = targetRect.top - feedRect.top - pending.offsetTop
+    feed.scrollTop = Math.max(0, feed.scrollTop + delta)
+  }, [zoomLevel, activeThreadId])
+
+  // Pinch-to-zoom (touch 2-finger pinch + trackpad/desktop Ctrl+Wheel) directly on the message feed.
+  useEffect(() => {
+    const feed = feedRef.current
+    if (!feed) return
+
+    let pinchStartDist: number | null = null
+    let pinchMidY = 0
+
+    const touchDist = (t0: Touch, t1: Touch) =>
+      Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY)
+
+    const resetVisualScale = () => {
+      feed.style.transform = ''
+      feed.style.transformOrigin = ''
+    }
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        pinchStartDist = touchDist(e.touches[0]!, e.touches[1]!)
+        pinchMidY = (e.touches[0]!.clientY + e.touches[1]!.clientY) / 2
+      } else {
+        pinchStartDist = null
+        resetVisualScale()
+      }
+    }
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 2 || pinchStartDist === null || pinchStartDist < 10) return
+      e.preventDefault()
+      const currentDist = touchDist(e.touches[0]!, e.touches[1]!)
+      const ratio = currentDist / pinchStartDist
+      pinchMidY = (e.touches[0]!.clientY + e.touches[1]!.clientY) / 2
+
+      const visualScale = Math.max(0.95, Math.min(1.05, 1 + (ratio - 1) * 0.25))
+      const feedRect = feed.getBoundingClientRect()
+      feed.style.transformOrigin = `50% ${Math.max(0, pinchMidY - feedRect.top)}px`
+      feed.style.transform = `scale(${visualScale.toFixed(3)})`
+
+      if (ratio >= 1.18 && zoomLevelRef.current < 4) {
+        resetVisualScale()
+        pinchStartDist = currentDist
+        changeZoomLevel((zoomLevelRef.current + 1) as ZoomLevel, { focalClientY: pinchMidY })
+      } else if (ratio <= 0.84 && zoomLevelRef.current > 1) {
+        resetVisualScale()
+        pinchStartDist = currentDist
+        changeZoomLevel((zoomLevelRef.current - 1) as ZoomLevel, { focalClientY: pinchMidY })
+      }
+    }
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) {
+        pinchStartDist = null
+        resetVisualScale()
+      }
+    }
+
+    let wheelAccum = 0
+    let lastWheelStepAt = 0
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return
+      e.preventDefault()
+      const nowMs = Date.now()
+      if (nowMs - lastWheelStepAt < 260) return
+      wheelAccum += e.deltaY
+      if (wheelAccum <= -32 && zoomLevelRef.current < 4) {
+        wheelAccum = 0
+        lastWheelStepAt = nowMs
+        changeZoomLevel((zoomLevelRef.current + 1) as ZoomLevel, { focalClientY: e.clientY })
+      } else if (wheelAccum >= 32 && zoomLevelRef.current > 1) {
+        wheelAccum = 0
+        lastWheelStepAt = nowMs
+        changeZoomLevel((zoomLevelRef.current - 1) as ZoomLevel, { focalClientY: e.clientY })
+      }
+    }
+
+    feed.addEventListener('touchstart', onTouchStart, { passive: true })
+    feed.addEventListener('touchmove', onTouchMove, { passive: false })
+    feed.addEventListener('touchend', onTouchEnd, { passive: true })
+    feed.addEventListener('touchcancel', onTouchEnd, { passive: true })
+    feed.addEventListener('wheel', onWheel, { passive: false })
+    return () => {
+      resetVisualScale()
+      feed.removeEventListener('touchstart', onTouchStart)
+      feed.removeEventListener('touchmove', onTouchMove)
+      feed.removeEventListener('touchend', onTouchEnd)
+      feed.removeEventListener('touchcancel', onTouchEnd)
+      feed.removeEventListener('wheel', onWheel)
+    }
+  }, [])
 
   useEffect(() => {
     if (!threadActionsOpen) return
@@ -1188,10 +1385,50 @@ export const App = () => {
             {activeChannel?.description && <span className="topbar-desc">{activeChannel.description}</span>}
           </div>
           <div className="topbar-actions">
+            <div className="zoom-control" role="group" aria-label={t.zoomAria} title={t.zoomTooltip}>
+              {([1, 2, 3, 4] as const).map((lvl) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  className={`zoom-seg ${zoomLevel === lvl ? 'active' : ''}`}
+                  aria-pressed={zoomLevel === lvl}
+                  onClick={() => changeZoomLevel(lvl)}
+                >
+                  {t.zoomLevels[lvl]}
+                </button>
+              ))}
+            </div>
+            <div className="zoom-mobile-stepper" role="group" aria-label={t.zoomAria}>
+              <button
+                type="button"
+                className="zoom-step-btn"
+                disabled={zoomLevel <= 1}
+                onClick={() => changeZoomLevel((zoomLevel - 1) as ZoomLevel)}
+                aria-label={t.zoomOutAria}
+              >
+                −
+              </button>
+              <button
+                type="button"
+                className="zoom-step-label"
+                onClick={() => changeZoomLevel((zoomLevel === 1 ? 4 : zoomLevel - 1) as ZoomLevel)}
+              >
+                {t.zoomLevels[zoomLevel]}
+              </button>
+              <button
+                type="button"
+                className="zoom-step-btn"
+                disabled={zoomLevel >= 4}
+                onClick={() => changeZoomLevel((zoomLevel + 1) as ZoomLevel)}
+                aria-label={t.zoomInAria}
+              >
+                +
+              </button>
+            </div>
             {activeChannel?.kind === 'channel' && (
               <button
                 type="button"
-                className="btn ghost"
+                className={`btn ghost ${activeThreadId ? 'hide-mobile-in-thread' : ''}`}
                 onClick={() => setShowChannelModal(true)}
               >
                 {t.channelSettingsBtn}
@@ -1485,7 +1722,7 @@ export const App = () => {
           </>
         )}
 
-        <div className="feed" ref={feedRef}>
+        <div className={`feed zoom-feed-${zoomLevel}`} ref={feedRef}>
           {visibleMessages.length === 0 ? (
             <div className="empty-state">
               <h2>{t.emptyTitle}</h2>
@@ -1493,11 +1730,35 @@ export const App = () => {
                 {t.emptyLead} <strong>{t.connectAgentBtn}</strong> {t.emptyTail}
               </p>
             </div>
+          ) : zoomLevel < 4 ? (
+            <SemanticFeed
+              zoomLevel={zoomLevel as 1 | 2 | 3}
+              activeThreadId={activeThreadId}
+              visibleMessages={visibleMessages}
+              groupedThreads={threadGroups}
+              threadMetaById={threadById}
+              actorById={actorById}
+              expandedInlineIds={expandedInlineIds}
+              highlightedMessageId={highlightedMessageId}
+              locale={locale}
+              t={t}
+              onToggleInlineExpand={toggleInlineExpand}
+              onZoomToMessage={zoomToMessage}
+              onOpenThread={(id) => {
+                openThreadView(id)
+                setZoomLevel(4)
+              }}
+              onInspectActor={(id) => setInspectedActorId(id)}
+            />
           ) : activeThreadId ? (
             visibleMessages.map((msg) => {
               const authorActor = actorById.get(msg.authorActorId)
               return (
-                <article key={msg.id} className="message">
+                <article
+                  key={msg.id}
+                  className={`message ${highlightedMessageId === msg.id ? 'zoom-target-flash' : ''}`}
+                  data-zoom-anchor={msg.id}
+                >
                   <div className="message-meta">
                     <div className="message-author">
                       <ProviderIcon
@@ -1560,7 +1821,10 @@ export const App = () => {
 
               return (
                 <div key={root.id} className="thread-group">
-                  <article className={`message ${meta?.status === 'resolved' ? 'thread-resolved' : ''}`}>
+                  <article
+                    className={`message ${meta?.status === 'resolved' ? 'thread-resolved' : ''} ${highlightedMessageId === root.id ? 'zoom-target-flash' : ''}`}
+                    data-zoom-anchor={root.id}
+                  >
                     {(meta?.title || meta?.status === 'resolved' || rootThreadMembers.length > 0) && (
                       <div className="thread-card-header">
                         {meta?.title && <span className="thread-card-title">{meta.title}</span>}
@@ -1697,7 +1961,10 @@ export const App = () => {
                                   <span>{t.newMessages}</span>
                                 </div>
                               )}
-                              <article className={`message reply ${isNewlyRevealed ? 'unread-reveal' : ''}`}>
+                              <article
+                                className={`message reply ${isNewlyRevealed ? 'unread-reveal' : ''} ${highlightedMessageId === reply.id ? 'zoom-target-flash' : ''}`}
+                                data-zoom-anchor={reply.id}
+                              >
                                 <div className="message-meta">
                                   <div className="message-author">
                                     <ProviderIcon

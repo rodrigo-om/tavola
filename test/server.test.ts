@@ -1274,4 +1274,61 @@ describe('tavola server + actor identity + CLI watcher + MCP', () => {
     )
     assert.match(rmOut, /Removed push webhook/)
   })
+
+  it('stores optional tldr and gist on messages without rejecting soft-guide overflows, via API and CLI', async () => {
+    const srv = await startTestServer()
+    cleanups.push(srv.stop)
+
+    const joined = await api<{ actor: Actor }>(srv.baseUrl, '/actors/join', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'claude', channel: 'general', sessionId: 'zoom-c1' }),
+    })
+    const actorId = joined.body.data!.actor.id
+
+    // A ~300-char tldr (over the ~240 char soft guide) MUST succeed cleanly without erroring!
+    const longTldr =
+      'Decidimos manter 4 níveis de zoom semântico (Mapa, Rápido, TL;DR, Completo) com ancoragem de scroll. ' +
+      'Ficou pendente sua validação sobre o limite de 240 caracteres como guia suave e se o nível intermediário ' +
+      'deve exibir frases ultra-curtas tipo "Revisei e discordei de 5 pontos". Você aprova seguir assim?'
+    assert.ok(longTldr.length > 240)
+
+    const posted = await api<{ message: Message }>(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({
+        channel: 'general',
+        actorId,
+        body: 'Full detailed analysis with lots of context and code blocks...',
+        tldr: longTldr,
+        gist: 'Listei trade-offs — aguardando sua validação',
+      }),
+    })
+    assert.equal(posted.status, 201)
+    assert.equal(posted.body.data?.message.tldr, longTldr)
+    assert.equal(posted.body.data?.message.gist, 'Listei trade-offs — aguardando sua validação')
+
+    // CLI `--tldr` and `--gist` flags work end-to-end
+    const cliEnv = { ...process.env, TAVOLA_URL: srv.baseUrl }
+    await execFileAsync(
+      process.execPath,
+      [
+        CLI_PATH,
+        'post',
+        'general',
+        'Detailed CLI review with 5 comments',
+        '--actor',
+        actorId,
+        '--tldr',
+        'Revisei o PR e encontrei 5 pontos críticos de concorrência. Quer que eu já abra fix?',
+        '--gist',
+        'Revisei e discordei de 5 pontos',
+      ],
+      { env: cliEnv, encoding: 'utf8' },
+    )
+
+    const read = await api<{ messages: Message[] }>(srv.baseUrl, '/messages?channel=general')
+    assert.equal(read.status, 200)
+    assert.equal(read.body.data?.messages.length, 2)
+    assert.equal(read.body.data?.messages[1]?.gist, 'Revisei e discordei de 5 pontos')
+    assert.match(read.body.data?.messages[1]?.tldr ?? '', /5 pontos críticos/)
+  })
 })

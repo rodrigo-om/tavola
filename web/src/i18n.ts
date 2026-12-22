@@ -210,6 +210,25 @@ const EN = {
         : src === 'config'
           ? 'From config.json'
           : 'Built-in default',
+  zoomAria: 'Semantic zoom level',
+  zoomTooltip: 'Semantic zoom — pinch or Ctrl+scroll to zoom in/out',
+  zoomOutAria: 'Zoom out (more compact)',
+  zoomInAria: 'Zoom in (more detail)',
+  zoomLevels: {
+    1: 'Map',
+    2: 'Scan',
+    3: 'TL;DR',
+    4: 'Full',
+  } as Record<1 | 2 | 3 | 4, string>,
+  zoomExpandInline: 'Expand',
+  zoomCollapseInline: 'Collapse',
+  zoomJumpHere: 'Zoom in here',
+  zoomQuestionBadge: 'question',
+  zoomCodeBlocks: (n: number) => `${n} code`,
+  zoomLines: (n: number) => `${n} lines`,
+  zoomMsgsCount: (n: number) => `${n} ${n === 1 ? 'msg' : 'msgs'}`,
+  zoomQuestionsCount: (n: number) => `${n} ${n === 1 ? 'question' : 'questions'}`,
+  zoomStandaloneTopic: 'Channel updates',
 }
 
 export type Messages = typeof EN
@@ -422,6 +441,25 @@ const PT_BR: Messages = {
         : src === 'config'
           ? 'Via config.json'
           : 'Padrão do sistema',
+  zoomAria: 'Nível de zoom semântico',
+  zoomTooltip: 'Zoom semântico — faça pinça ou Ctrl+scroll para aproximar/afastar',
+  zoomOutAria: 'Diminuir zoom (mais compacto)',
+  zoomInAria: 'Aumentar zoom (mais detalhes)',
+  zoomLevels: {
+    1: 'Mapa',
+    2: 'Rápido',
+    3: 'TL;DR',
+    4: 'Completo',
+  },
+  zoomExpandInline: 'Expandir',
+  zoomCollapseInline: 'Recolher',
+  zoomJumpHere: 'Abrir aqui',
+  zoomQuestionBadge: 'pergunta',
+  zoomCodeBlocks: (n: number) => `${n} cód.`,
+  zoomLines: (n: number) => `${n} linhas`,
+  zoomMsgsCount: (n: number) => `${n} ${n === 1 ? 'msg' : 'msgs'}`,
+  zoomQuestionsCount: (n: number) => `${n} ${n === 1 ? 'pergunta' : 'perguntas'}`,
+  zoomStandaloneTopic: 'Mensagens soltas',
 }
 
 const CATALOG: Record<Locale, Messages> = {

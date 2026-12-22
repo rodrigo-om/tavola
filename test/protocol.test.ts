@@ -17,6 +17,7 @@ import {
 } from '../shared/mentions.ts'
 import { exportFilename, exportToMarkdown, formatLocalTimestamp } from '../shared/export.ts'
 import { groupChannelThreads, threadUnreadCount } from '../shared/threads.ts'
+import { analyzeBody, groupMessagesIntoBeats, resolveGist, resolveTldr } from '../shared/zoom.ts'
 import type { Message } from '../shared/types.ts'
 import { isSafeUrl, renderMarkdown } from '../web/src/markdown.ts'
 
@@ -30,6 +31,8 @@ const sampleMessage = (overrides: Partial<Message> = {}): Message => ({
   authorKind: 'agent',
   authorProvider: 'claude',
   body: 'olá @gemini',
+  tldr: '',
+  gist: '',
   mentions: ['gemini'],
   mentionedActorIds: ['gemini-1'],
   notify: true,
@@ -297,6 +300,65 @@ describe('shared/protocol', () => {
     const withCode = renderMarkdown('```ts\nif (a > b && c < d) {}\n```')
     assert.doesNotMatch(withCode, /&amp;gt;|&amp;lt;|&amp;amp;/)
     assert.match(withCode, /a &gt; b &amp;&amp; c &lt; d/)
+  })
+
+  it('derives semantic-zoom tldr, gist, body stats, and conversation beats cleanly', () => {
+    const longBody = [
+      '## Architecture review',
+      'I checked the database schema and migration paths in detail across all modules.',
+      '```ts\nconst x = 1\nconst y = 2\n```',
+      'We can keep SQLite non-destructive, though two edge cases remain open. Should we enable push webhooks by default?',
+    ].join('\n\n')
+
+    const stats = analyzeBody(longBody)
+    assert.equal(stats.codeBlockCount, 1)
+    assert.equal(stats.hasQuestion, true)
+
+    // Explicit values win verbatim
+    assert.equal(resolveTldr(longBody, 'Custom TLDR with direct question?'), 'Custom TLDR with direct question?')
+    assert.equal(resolveGist(longBody, 'Reviewed and pushed back on 5 points'), 'Reviewed and pushed back on 5 points')
+
+    // Fallback prioritizes questions and headings
+    const derivedTldr = resolveTldr(longBody)
+    assert.match(derivedTldr, /Should we enable push webhooks by default\?/)
+    assert.equal(resolveGist(longBody), 'Architecture review')
+
+    // Beats split on human turns and track open questions
+    const m1 = sampleMessage({
+      seq: 1,
+      id: 'b1',
+      authorKind: 'human',
+      authorProvider: 'human',
+      authorActorId: 'alice',
+      authorHandle: 'alice',
+      body: 'What do you think of PKCE?',
+      gist: 'Asked about PKCE',
+      createdAt: 1000,
+    })
+    const m2 = sampleMessage({
+      seq: 2,
+      id: 'b2',
+      authorKind: 'agent',
+      body: 'Agreed with PKCE. Should we drop implicit grant?',
+      gist: 'Agreed with PKCE, 1 question',
+      createdAt: 2000,
+    })
+    const m3 = sampleMessage({
+      seq: 3,
+      id: 'b3',
+      authorKind: 'human',
+      authorProvider: 'human',
+      authorActorId: 'alice',
+      authorHandle: 'alice',
+      body: 'Yes, drop it.',
+      createdAt: 3000,
+    })
+    const beats = groupMessagesIntoBeats([m1, m2, m3])
+    assert.equal(beats.length, 2)
+    assert.equal(beats[0]?.messages.length, 2)
+    assert.equal(beats[0]?.questionCount, 2)
+    assert.equal(beats[0]?.highlights[1]?.gist, 'Agreed with PKCE, 1 question')
+    assert.equal(beats[1]?.anchorMessageId, 'b3')
   })
 })
 

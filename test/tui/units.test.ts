@@ -103,6 +103,8 @@ const msg = (seq: number, over: Partial<Message> = {}): Message => ({
   authorKind: 'agent',
   authorProvider: 'claude',
   body: `message ${seq}`,
+  tldr: '',
+  gist: '',
   mentions: [],
   mentionedActorIds: [],
   notify: true,

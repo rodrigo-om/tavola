@@ -122,6 +122,8 @@ type MessageRow = {
   author_kind: string
   author_provider: string
   body: string
+  tldr: string
+  gist: string
   mentions: string
   mentioned_actor_ids: string
   notify: number
@@ -337,6 +339,24 @@ const migrate = (db: DatabaseSync) => {
       throw error
     }
   }
+
+  const afterV7 = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
+  if (afterV7 < 8) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      if (!hasColumn(db, 'messages', 'tldr')) {
+        db.exec("ALTER TABLE messages ADD COLUMN tldr TEXT NOT NULL DEFAULT ''")
+      }
+      if (!hasColumn(db, 'messages', 'gist')) {
+        db.exec("ALTER TABLE messages ADD COLUMN gist TEXT NOT NULL DEFAULT ''")
+      }
+      db.exec('PRAGMA user_version = 8')
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
 }
 
 const parseJsonStringArray = (raw: string): string[] => {
@@ -385,6 +405,8 @@ const toMessage = (row: MessageRow): Message => ({
   authorKind: row.author_kind === 'human' ? 'human' : 'agent',
   authorProvider: parseProvider(row.author_provider),
   body: row.body,
+  tldr: row.tldr ?? '',
+  gist: row.gist ?? '',
   mentions: parseJsonStringArray(row.mentions),
   mentionedActorIds: parseJsonStringArray(row.mentioned_actor_ids),
   notify: row.notify !== 0,
@@ -1258,6 +1280,8 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
     provider?: Provider
     harness?: string
     body: string
+    tldr?: string
+    gist?: string
     afterMessageId?: string
     notify?: boolean
   }): ApiResult<{
@@ -1276,6 +1300,9 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
     if (body.length > 16_000) {
       return { ok: false, status: 400, code: 'body_too_long', error: 'Message body exceeds 16,000 characters.' }
     }
+    // Soft normalization for semantic-zoom fields: never reject messages if they exceed the ~240 / ~80 char guides.
+    const tldr = (input.tldr ?? '').replace(/\s+/g, ' ').trim().slice(0, 600)
+    const gist = (input.gist ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
     const notify = input.notify !== false
 
     return tx(() => {
@@ -1469,8 +1496,8 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
       const inserted = stmt(
         `INSERT INTO messages (
            id, channel_id, thread_id, author_actor_id, author_handle, author_kind, author_provider,
-           body, mentions, mentioned_actor_ids, notify, loop_suppressed, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           body, tldr, gist, mentions, mentioned_actor_ids, notify, loop_suppressed, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         channel.id,
@@ -1480,6 +1507,8 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
         author.kind,
         author.provider,
         body,
+        tldr,
+        gist,
         JSON.stringify(mentions),
         JSON.stringify(mentionedActorIds),
         notify ? 1 : 0,
@@ -1500,6 +1529,8 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
         authorKind: author.kind,
         authorProvider: author.provider,
         body,
+        tldr,
+        gist,
         mentions,
         mentionedActorIds,
         notify,
@@ -1555,12 +1586,12 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
     const isForward = query.afterSeq !== undefined
     const sql = isForward
       ? `SELECT seq, id, channel_id, thread_id, author_actor_id, author_handle, author_kind, author_provider,
-                body, mentions, mentioned_actor_ids, notify, loop_suppressed, created_at
+                body, tldr, gist, mentions, mentioned_actor_ids, notify, loop_suppressed, created_at
          FROM messages ${whereClause}
          ORDER BY seq ASC LIMIT ?`
       : `SELECT * FROM (
            SELECT seq, id, channel_id, thread_id, author_actor_id, author_handle, author_kind, author_provider,
-                  body, mentions, mentioned_actor_ids, notify, loop_suppressed, created_at
+                  body, tldr, gist, mentions, mentioned_actor_ids, notify, loop_suppressed, created_at
            FROM messages ${whereClause}
            ORDER BY seq DESC LIMIT ?
          ) ORDER BY seq ASC`

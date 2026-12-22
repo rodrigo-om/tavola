@@ -421,6 +421,8 @@ const handleToolCall = async (
         to: typeof args.to === 'string' ? args.to : undefined,
         threadId: effectiveThreadId,
         body: typeof args.body === 'string' ? args.body : '',
+        tldr: typeof args.tldr === 'string' ? args.tldr : undefined,
+        gist: typeof args.gist === 'string' ? args.gist : undefined,
         notify: typeof args.notify === 'boolean' ? args.notify : undefined,
         afterMessageId: typeof args.afterMessageId === 'string' ? args.afterMessageId : undefined,
       }),
