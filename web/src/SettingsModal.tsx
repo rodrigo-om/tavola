@@ -2,16 +2,28 @@ import { useState } from 'react'
 import type { BoardSettings } from '../../shared/types.ts'
 import type { Messages } from './i18n.ts'
 
+export type FeedWidthMode = 'compact' | 'wide' | 'extra' | 'full'
+
 type SettingsModalProps = {
   settings: BoardSettings
+  feedWidth: FeedWidthMode
   t: Messages
   onUpdate: (maxAgentTurns: number | null) => Promise<void>
+  onFeedWidthChange: (width: FeedWidthMode) => void
   onClose: () => void
 }
 
 const PRESETS = [2, 4, 8, 12, 0] as const
+const WIDTH_PRESETS: readonly FeedWidthMode[] = ['compact', 'wide', 'extra', 'full']
 
-export const SettingsModal = ({ settings, t, onUpdate, onClose }: SettingsModalProps) => {
+export const SettingsModal = ({
+  settings,
+  feedWidth,
+  t,
+  onUpdate,
+  onFeedWidthChange,
+  onClose,
+}: SettingsModalProps) => {
   const [draft, setDraft] = useState(String(settings.maxAgentTurns))
   const [busy, setBusy] = useState(false)
 
@@ -82,6 +94,23 @@ export const SettingsModal = ({ settings, t, onUpdate, onClose }: SettingsModalP
             />
             <span className="field-meta">{t.settingsSource(settings.source)}</span>
           </label>
+
+          <div className="form-field">
+            <span>{t.feedWidthLabel}</span>
+            <p className="field-hint">{t.feedWidthHint}</p>
+            <div className="preset-row">
+              {WIDTH_PRESETS.map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={`btn preset-chip ${feedWidth === mode ? 'active' : ''}`}
+                  onClick={() => onFeedWidthChange(mode)}
+                >
+                  {t.feedWidthOptions[mode]}
+                </button>
+              ))}
+            </div>
+          </div>
 
           <div className="actor-modal-actions">
             <button type="submit" className="btn primary" disabled={busy || !valid}>

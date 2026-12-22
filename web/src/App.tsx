@@ -26,6 +26,7 @@ import { renderMarkdown } from './markdown.ts'
 import { ProviderIcon } from './ProviderIcon.tsx'
 import { SemanticFeed } from './SemanticFeed.tsx'
 import { SettingsModal } from './SettingsModal.tsx'
+import type { FeedWidthMode } from './SettingsModal.tsx'
 import { TavolaLogo } from './TavolaLogo.tsx'
 import { ThreadMenu } from './ThreadMenu.tsx'
 
@@ -64,6 +65,23 @@ const loadAlertsPref = (): boolean => {
   } catch {
     return false
   }
+}
+
+const FEED_WIDTH_PX: Record<FeedWidthMode, string> = {
+  compact: '860px',
+  wide: '1080px',
+  extra: '1360px',
+  full: '100%',
+}
+
+const loadFeedWidth = (): FeedWidthMode => {
+  try {
+    const saved = localStorage.getItem('tavola:feed-width')
+    if (saved === 'compact' || saved === 'wide' || saved === 'extra' || saved === 'full') return saved
+  } catch {
+    // Storage unavailable.
+  }
+  return 'wide'
 }
 
 /** Above this many characters, pasting into chat apps or agent prompts may truncate or lag. */
@@ -133,6 +151,7 @@ export const App = () => {
   )
   const [theme, setTheme] = useState<'system' | 'dark' | 'light'>('system')
   const [locale, setLocale] = useState<Locale>(loadInitialLocale)
+  const [feedWidth, setFeedWidth] = useState<FeedWidthMode>(loadFeedWidth)
   const [zoomLevel, setZoomLevel] = useState<ZoomLevel>(4)
   const [expandedInlineIds, setExpandedInlineIds] = useState<Set<string>>(() => new Set())
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null)
@@ -142,11 +161,13 @@ export const App = () => {
   const threadActionsRef = useRef<HTMLDivElement | null>(null)
   const zoomLevelRef = useRef<ZoomLevel>(zoomLevel)
   zoomLevelRef.current = zoomLevel
+  const hoveredAnchorRef = useRef<{ id: string; ts: number } | null>(null)
   const pendingFlipRef = useRef<{
     fromLevel: ZoomLevel
     toLevel: ZoomLevel
     anchorId: string | null
-    offsetTop: number
+    anchorCenterOffset: number
+    pinnedToBottom: boolean
     focalY: number
     prevRects: Map<string, { left: number; right: number; top: number; width: number; height: number }>
   } | null>(null)
@@ -165,6 +186,15 @@ export const App = () => {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
   }, [theme])
+
+  useEffect(() => {
+    document.documentElement.style.setProperty('--feed-max-width', FEED_WIDTH_PX[feedWidth])
+    try {
+      localStorage.setItem('tavola:feed-width', feedWidth)
+    } catch {
+      // Storage unavailable.
+    }
+  }, [feedWidth])
 
   useEffect(() => {
     document.documentElement.lang = locale
@@ -231,19 +261,32 @@ export const App = () => {
     const feed = feedRef.current
     if (!feed) return null
     const feedRect = feed.getBoundingClientRect()
-    const focalY = opts?.focalClientY ?? feedRect.top + feedRect.height * 0.4
+    const hasExplicitPointerY = opts?.focalClientY !== undefined
+    const focalY = opts?.focalClientY ?? feedRect.top + feedRect.height * 0.45
+    const pinnedToBottom =
+      !opts?.anchorId &&
+      !hasExplicitPointerY &&
+      feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48
+
     const nodes = feed.querySelectorAll<HTMLElement>('[data-zoom-anchor]')
     const prevRects = new Map<
       string,
       { left: number; right: number; top: number; width: number; height: number }
     >()
 
-    let best: { id: string; offsetTop: number; dist: number } | null = null
+    let directHit: { id: string; centerOffset: number } | null = null
+    let hoveredVisible: { id: string; centerOffset: number } | null = null
+    let nearest: { id: string; centerOffset: number; dist: number } | null = null
+    const recentHover =
+      hoveredAnchorRef.current && Date.now() - hoveredAnchorRef.current.ts < 8000
+        ? hoveredAnchorRef.current.id
+        : null
+
     for (const el of nodes) {
       const id = el.dataset.zoomAnchor
       if (!id) continue
       const rect = el.getBoundingClientRect()
-      if (rect.bottom < feedRect.top - 260 || rect.top > feedRect.bottom + 260) continue
+      if (rect.bottom < feedRect.top - 300 || rect.top > feedRect.bottom + 300) continue
       prevRects.set(id, {
         left: rect.left,
         right: rect.right,
@@ -252,26 +295,49 @@ export const App = () => {
         height: rect.height,
       })
       if (rect.bottom >= feedRect.top && rect.top <= feedRect.bottom) {
-        const center = (rect.top + rect.bottom) / 2
-        const dist = Math.abs(center - focalY)
-        if (!best || dist < best.dist) {
-          best = { id, offsetTop: rect.top - feedRect.top, dist }
+        const clampedTop = Math.max(rect.top, feedRect.top)
+        const clampedBottom = Math.min(rect.bottom, feedRect.bottom)
+        const visibleCenter = (clampedTop + clampedBottom) / 2
+        const centerOffset = visibleCenter - feedRect.top
+
+        if (hasExplicitPointerY && rect.top <= focalY && rect.bottom >= focalY) {
+          directHit = { id, centerOffset }
+        }
+        if (recentHover && id === recentHover) {
+          hoveredVisible = { id, centerOffset }
+        }
+        const dist = Math.abs(visibleCenter - focalY)
+        if (!nearest || dist < nearest.dist) {
+          nearest = { id, centerOffset, dist }
         }
       }
     }
 
-    const anchorId = opts?.anchorId ?? best?.id ?? null
-    const explicitOffset = opts?.anchorId
-      ? prevRects.get(opts.anchorId)
-        ? prevRects.get(opts.anchorId)!.top - feedRect.top
-        : Math.min(120, feed.clientHeight * 0.24)
-      : (best?.offsetTop ?? feed.clientHeight * 0.35)
+    let anchorId: string | null = opts?.anchorId ?? null
+    let anchorCenterOffset = feed.clientHeight * 0.35
+
+    if (anchorId) {
+      const r = prevRects.get(anchorId)
+      anchorCenterOffset = r
+        ? Math.max(48, Math.min(r.top + r.height / 2 - feedRect.top, feed.clientHeight - 48))
+        : Math.min(140, feed.clientHeight * 0.28)
+    } else if (directHit) {
+      anchorId = directHit.id
+      anchorCenterOffset = directHit.centerOffset
+    } else if (!hasExplicitPointerY && hoveredVisible) {
+      anchorId = hoveredVisible.id
+      anchorCenterOffset = hoveredVisible.centerOffset
+    } else if (nearest) {
+      anchorId = nearest.id
+      anchorCenterOffset = nearest.centerOffset
+    }
 
     return {
       fromLevel,
       toLevel,
       anchorId,
-      offsetTop: Math.max(12, Math.min(explicitOffset, feed.clientHeight - 60)),
+      anchorCenterOffset: Math.max(36, Math.min(anchorCenterOffset, feed.clientHeight - 36)),
+      pinnedToBottom,
       focalY,
       prevRects,
     }
@@ -331,14 +397,15 @@ export const App = () => {
     const feed = feedRef.current
     if (!feed) return
 
-    // Cancel any overlapping zoom animations from rapid consecutive steps.
     for (const anim of runningAnimationsRef.current) {
       anim.cancel()
     }
     runningAnimationsRef.current = []
 
-    // 1. Restore scroll position anchored to the focal bubble before measuring final rects.
-    if (snap.anchorId) {
+    // 1. Restore scroll position anchored to the focal bubble's vertical center (or bottom if pinned).
+    if (snap.pinnedToBottom) {
+      feed.scrollTop = feed.scrollHeight
+    } else if (snap.anchorId) {
       const escaped =
         typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(snap.anchorId) : snap.anchorId
       let target = feed.querySelector<HTMLElement>(`[data-zoom-anchor="${escaped}"]`)
@@ -355,7 +422,12 @@ export const App = () => {
       if (target) {
         const feedRect = feed.getBoundingClientRect()
         const targetRect = target.getBoundingClientRect()
-        const delta = targetRect.top - feedRect.top - snap.offsetTop
+        // For tall expanded bubbles (>65% of feed height), keep the top readable near upper-third;
+        // otherwise keep the bubble's exact vertical center pinned to the cursor/focal offset!
+        const delta =
+          targetRect.height > feedRect.height * 0.65
+            ? targetRect.top - feedRect.top - Math.min(snap.anchorCenterOffset * 0.55, 110)
+            : targetRect.top + targetRect.height / 2 - feedRect.top - snap.anchorCenterOffset
         feed.scrollTop = Math.max(0, feed.scrollTop + delta)
       }
     }
@@ -370,8 +442,12 @@ export const App = () => {
     // 2. FLIP-morph every visible bubble (width, height, Y glide) + blur-crossfade its inner text.
     const feedRect = feed.getBoundingClientRect()
     const zoomingIn = snap.toLevel > snap.fromLevel
-    const easing = 'cubic-bezier(0.22, 1, 0.36, 1)'
-    const duration = 340
+    const isMajorMorph =
+      (snap.fromLevel === 3 && snap.toLevel === 4) ||
+      (snap.fromLevel === 4 && snap.toLevel === 3) ||
+      Math.abs(snap.toLevel - snap.fromLevel) >= 2
+    const duration = isMajorMorph ? 480 : 410
+    const easing = 'cubic-bezier(0.2, 0.9, 0.25, 1)'
     const nextNodes = feed.querySelectorAll<HTMLElement>('[data-zoom-anchor]')
     const animations: Animation[] = []
 
@@ -379,7 +455,7 @@ export const App = () => {
       const id = el.dataset.zoomAnchor
       if (!id) continue
       const nextRect = el.getBoundingClientRect()
-      if (nextRect.bottom < feedRect.top - 180 || nextRect.top > feedRect.bottom + 180) continue
+      if (nextRect.bottom < feedRect.top - 220 || nextRect.top > feedRect.bottom + 220) continue
 
       const prev = snap.prevRects.get(id)
       const isHuman = el.classList.contains('is-human')
@@ -388,8 +464,8 @@ export const App = () => {
       if (prev && nextRect.width > 1 && nextRect.height > 1) {
         const dx = isHuman ? prev.right - nextRect.right : prev.left - nextRect.left
         const dy = prev.top - nextRect.top
-        const sx = Math.max(0.28, Math.min(2.6, prev.width / nextRect.width))
-        const sy = Math.max(0.16, Math.min(3.8, prev.height / nextRect.height))
+        const sx = Math.max(0.25, Math.min(2.8, prev.width / nextRect.width))
+        const sy = Math.max(0.14, Math.min(4.2, prev.height / nextRect.height))
 
         if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5 || Math.abs(sx - 1) > 0.02 || Math.abs(sy - 1) > 0.02) {
           animations.push(
@@ -414,8 +490,8 @@ export const App = () => {
           animations.push(
             inner.animate(
               [
-                { opacity: 0, filter: 'blur(3.5px)' },
-                { opacity: 0.18, filter: 'blur(2px)', offset: 0.32 },
+                { opacity: 0, filter: 'blur(4px)' },
+                { opacity: 0.14, filter: 'blur(2.5px)', offset: 0.28 },
                 { opacity: 1, filter: 'blur(0px)' },
               ],
               { duration, easing: 'ease-out' },
@@ -423,10 +499,9 @@ export const App = () => {
           )
         }
       } else {
-        // Newly revealed bubble entering the viewport glides smoothly toward/away from the focal Y.
         const center = nextRect.top + nextRect.height / 2
         const sign = center < snap.focalY ? -1 : 1
-        const startDy = zoomingIn ? sign * -28 : sign * 52
+        const startDy = zoomingIn ? sign * -32 : sign * 58
         const startScale = zoomingIn ? 0.94 : 1.04
         animations.push(
           el.animate(
@@ -435,7 +510,7 @@ export const App = () => {
                 transformOrigin: `${originX} center`,
                 opacity: 0,
                 transform: `translateY(${startDy}px) scale(${startScale})`,
-                filter: 'blur(2.5px)',
+                filter: 'blur(3px)',
               },
               {
                 transformOrigin: `${originX} center`,
@@ -444,7 +519,7 @@ export const App = () => {
                 filter: 'blur(0px)',
               },
             ],
-            { duration: 310, easing },
+            { duration: Math.round(duration * 0.92), easing },
           ),
         )
       }
@@ -453,20 +528,44 @@ export const App = () => {
     runningAnimationsRef.current = animations
   }, [zoomLevel, activeThreadId])
 
-  // Pinch-to-zoom (touch 2-finger pinch + trackpad/desktop Ctrl+Wheel) directly on the message feed.
+  // Track hovered bubble + progressive pinch-to-zoom (touch 2-finger & trackpad Ctrl+Wheel).
   useEffect(() => {
     const feed = feedRef.current
     if (!feed) return
 
     let pinchStartDist: number | null = null
     let pinchMidY = 0
+    let wheelAccum = 0
+    let lastWheelStepAt = 0
+    let wheelResetTimer: ReturnType<typeof setTimeout> | null = null
 
     const touchDist = (t0: Touch, t1: Touch) =>
       Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY)
 
-    const resetVisualScale = () => {
+    const applyPreTension = (progress: number, clientY: number) => {
+      // progress in [-1, 1]: negative = zooming out, positive = zooming in
+      const clamped = Math.max(-1, Math.min(1, progress))
+      const scale = 1 + clamped * 0.055
+      const blur = Math.abs(clamped) * 1.4
+      const feedRect = feed.getBoundingClientRect()
+      feed.style.transition = 'none'
+      feed.style.transformOrigin = `50% ${Math.max(0, clientY - feedRect.top)}px`
+      feed.style.transform = `scale(${scale.toFixed(3)})`
+      feed.style.filter = blur > 0.08 ? `blur(${blur.toFixed(2)}px)` : ''
+    }
+
+    const resetVisualTension = (animated = false) => {
+      feed.style.transition = animated ? 'transform 160ms ease-out, filter 160ms ease-out' : 'none'
       feed.style.transform = ''
       feed.style.transformOrigin = ''
+      feed.style.filter = ''
+    }
+
+    const onPointerOver = (e: PointerEvent) => {
+      const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-zoom-anchor]')
+      if (target?.dataset.zoomAnchor) {
+        hoveredAnchorRef.current = { id: target.dataset.zoomAnchor, ts: Date.now() }
+      }
     }
 
     const onTouchStart = (e: TouchEvent) => {
@@ -475,7 +574,7 @@ export const App = () => {
         pinchMidY = (e.touches[0]!.clientY + e.touches[1]!.clientY) / 2
       } else {
         pinchStartDist = null
-        resetVisualScale()
+        resetVisualTension(true)
       }
     }
 
@@ -486,17 +585,15 @@ export const App = () => {
       const ratio = currentDist / pinchStartDist
       pinchMidY = (e.touches[0]!.clientY + e.touches[1]!.clientY) / 2
 
-      const visualScale = Math.max(0.95, Math.min(1.05, 1 + (ratio - 1) * 0.25))
-      const feedRect = feed.getBoundingClientRect()
-      feed.style.transformOrigin = `50% ${Math.max(0, pinchMidY - feedRect.top)}px`
-      feed.style.transform = `scale(${visualScale.toFixed(3)})`
+      const progress = ratio >= 1 ? (ratio - 1) / 0.18 : -(1 - ratio) / 0.16
+      applyPreTension(progress, pinchMidY)
 
       if (ratio >= 1.18 && zoomLevelRef.current < 4) {
-        resetVisualScale()
+        resetVisualTension(false)
         pinchStartDist = currentDist
         changeZoomLevel((zoomLevelRef.current + 1) as ZoomLevel, { focalClientY: pinchMidY })
       } else if (ratio <= 0.84 && zoomLevelRef.current > 1) {
-        resetVisualScale()
+        resetVisualTension(false)
         pinchStartDist = currentDist
         changeZoomLevel((zoomLevelRef.current - 1) as ZoomLevel, { focalClientY: pinchMidY })
       }
@@ -505,36 +602,55 @@ export const App = () => {
     const onTouchEnd = (e: TouchEvent) => {
       if (e.touches.length < 2) {
         pinchStartDist = null
-        resetVisualScale()
+        resetVisualTension(true)
       }
     }
 
-    let wheelAccum = 0
-    let lastWheelStepAt = 0
+    const WHEEL_THRESHOLD = 38
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey && !e.metaKey) return
       e.preventDefault()
       const nowMs = Date.now()
-      if (nowMs - lastWheelStepAt < 260) return
+      if (nowMs - lastWheelStepAt < 340) return
       wheelAccum += e.deltaY
-      if (wheelAccum <= -32 && zoomLevelRef.current < 4) {
+
+      if (wheelResetTimer) clearTimeout(wheelResetTimer)
+      wheelResetTimer = setTimeout(() => {
+        wheelAccum = 0
+        resetVisualTension(true)
+      }, 140)
+
+      // Progressive elastic feedback following trackpad pinch speed before snap
+      const progress = -wheelAccum / WHEEL_THRESHOLD
+      if ((progress > 0 && zoomLevelRef.current < 4) || (progress < 0 && zoomLevelRef.current > 1)) {
+        applyPreTension(progress, e.clientY)
+      }
+
+      if (wheelAccum <= -WHEEL_THRESHOLD && zoomLevelRef.current < 4) {
         wheelAccum = 0
         lastWheelStepAt = nowMs
+        if (wheelResetTimer) clearTimeout(wheelResetTimer)
+        resetVisualTension(false)
         changeZoomLevel((zoomLevelRef.current + 1) as ZoomLevel, { focalClientY: e.clientY })
-      } else if (wheelAccum >= 32 && zoomLevelRef.current > 1) {
+      } else if (wheelAccum >= WHEEL_THRESHOLD && zoomLevelRef.current > 1) {
         wheelAccum = 0
         lastWheelStepAt = nowMs
+        if (wheelResetTimer) clearTimeout(wheelResetTimer)
+        resetVisualTension(false)
         changeZoomLevel((zoomLevelRef.current - 1) as ZoomLevel, { focalClientY: e.clientY })
       }
     }
 
+    feed.addEventListener('pointerover', onPointerOver, { passive: true })
     feed.addEventListener('touchstart', onTouchStart, { passive: true })
     feed.addEventListener('touchmove', onTouchMove, { passive: false })
     feed.addEventListener('touchend', onTouchEnd, { passive: true })
     feed.addEventListener('touchcancel', onTouchEnd, { passive: true })
     feed.addEventListener('wheel', onWheel, { passive: false })
     return () => {
-      resetVisualScale()
+      if (wheelResetTimer) clearTimeout(wheelResetTimer)
+      resetVisualTension(false)
+      feed.removeEventListener('pointerover', onPointerOver)
       feed.removeEventListener('touchstart', onTouchStart)
       feed.removeEventListener('touchmove', onTouchMove)
       feed.removeEventListener('touchend', onTouchEnd)
@@ -2317,7 +2433,9 @@ export const App = () => {
       {showSettingsModal && (
         <SettingsModal
           settings={settings}
+          feedWidth={feedWidth}
           t={t}
+          onFeedWidthChange={setFeedWidth}
           onUpdate={async (maxAgentTurns) => {
             try {
               const res = await client.updateSettings({ maxAgentTurns })

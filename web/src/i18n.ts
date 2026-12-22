@@ -202,6 +202,14 @@ const EN = {
   turnsBadge: (n: number) => (n === 0 ? '∞ turns' : `${n} turns`),
   turnsBadgeTitle: 'Custom agent turn limit for this channel — click to edit',
   resetToDefault: 'Reset to default',
+  feedWidthLabel: 'Reading column width',
+  feedWidthHint: 'Controls how wide the message column stretches on desktop screens.',
+  feedWidthOptions: {
+    compact: 'Compact',
+    wide: 'Wide',
+    extra: 'Extra wide',
+    full: 'Full width',
+  } as Record<'compact' | 'wide' | 'extra' | 'full', string>,
   settingsSource: (src: 'db' | 'env' | 'config' | 'default'): string =>
     src === 'db'
       ? 'Saved in database'
@@ -437,6 +445,14 @@ const PT_BR: Messages = {
   turnsBadge: (n: number) => (n === 0 ? '∞ turnos' : `${n} turnos`),
   turnsBadgeTitle: 'Limite de turnos customizado neste canal — clique para editar',
   resetToDefault: 'Restaurar padrão',
+  feedWidthLabel: 'Largura da coluna de leitura',
+  feedWidthHint: 'Define o quanto a coluna de mensagens se estende em telas maiores.',
+  feedWidthOptions: {
+    compact: 'Compacta',
+    wide: 'Larga',
+    extra: 'Extra larga',
+    full: 'Largura total',
+  },
   settingsSource: (src: 'db' | 'env' | 'config' | 'default'): string =>
     src === 'db'
       ? 'Salvo no banco local'
