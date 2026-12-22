@@ -1216,6 +1216,20 @@ body,
   padding: 0;
 }
 
+.message-body blockquote {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-left: 3px solid color-mix(in srgb, var(--accent) 60%, var(--border-strong));
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: color-mix(in srgb, var(--bg-elevated) 70%, transparent);
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.message-body blockquote:last-child {
+  margin-bottom: 0;
+}
+
 .mention {
   display: inline-block;
   padding: 0 5px;
@@ -2385,5 +2399,305 @@ html.tauri-mac .topbar {
 
   .zoom-map-outcome {
     padding: 6px 10px;
+  }
+}
+
+/* ── Inline Selection Quote & Composer Quote Tray ───────────────────────── */
+
+@keyframes quotePopIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-100% + 4px)) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -100%) scale(1);
+  }
+}
+
+.quote-float-pill {
+  position: fixed;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+  transform: translate(-50%, -100%);
+  animation: quotePopIn 120ms ease-out;
+}
+
+.quote-float-pill.below {
+  transform: translate(-50%, 0);
+  animation: none;
+}
+
+.quote-float-pill:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.quote-float-icon {
+  font-size: 14px;
+  line-height: 1;
+  color: var(--accent);
+}
+
+.quote-editor-popover {
+  position: fixed;
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.28);
+}
+
+.quote-editor-popover.above {
+  transform: translateY(-100%);
+}
+
+.quote-preview-block {
+  border-left: 2.5px solid color-mix(in srgb, var(--accent) 65%, var(--border-strong));
+  padding: 2px 0 2px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.quote-preview-meta {
+  font-size: 11px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  color: var(--text-faint);
+}
+
+.quote-preview-text {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.quote-preview-text.expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  max-height: 130px;
+  overflow-y: auto;
+}
+
+.quote-editor-input {
+  width: 100%;
+  min-height: 44px;
+  max-height: 130px;
+  padding: 6px 2px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.45;
+  resize: none;
+}
+
+.quote-editor-input:focus {
+  outline: none;
+}
+
+.quote-editor-input::placeholder,
+.quote-tray-edit-input::placeholder {
+  color: var(--text-faint);
+}
+
+.quote-editor-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.quote-kbd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  opacity: 0.8;
+  margin-left: 2px;
+}
+
+/* Composer Quote Tray */
+.quote-tray {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.quote-tray-popover {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  max-width: 440px;
+  margin: 0 auto;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.28);
+}
+
+.quote-tray-edit-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.quote-tray-edit-input {
+  flex: 1;
+  min-height: 34px;
+  max-height: 110px;
+  padding: 6px 4px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.4;
+  resize: none;
+}
+
+.quote-tray-edit-input:focus {
+  outline: none;
+}
+
+.quote-icon-btn {
+  padding: 6px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.quote-icon-btn:hover {
+  color: var(--text);
+}
+
+.quote-icon-btn.danger-hover:hover {
+  color: var(--danger);
+}
+
+.quote-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px 5px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.quote-chip.editing {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-elevated));
+}
+
+.quote-chip-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  padding: 0;
+  cursor: pointer;
+}
+
+.quote-chip-arrow {
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.quote-chip-author {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.quote-chip-excerpt {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+
+.quote-chip-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.quote-chip-remove {
+  border: none;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 12px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.quote-chip-remove:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+@media (max-width: 780px) {
+  .quote-editor-input,
+  .quote-tray-edit-input {
+    font-size: 16px;
+  }
+
+  .quote-tray-popover {
+    max-width: 100%;
   }
 }

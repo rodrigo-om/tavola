@@ -241,6 +241,14 @@ const EN = {
   zoomCodeBlocks: (n: number) => `${n} code`,
   zoomLines: (n: number) => `${n} lines`,
   zoomMsgsCount: (n: number) => `${n} ${n === 1 ? 'msg' : 'msgs'}`,
+  quoteBtn: 'Quote',
+  quoteCommentPlaceholder: 'Add an optional comment...',
+  quoteReplyPlaceholder: (handle: string) => `Reply to @${handle}...`,
+  quoteSave: 'Save',
+  quoteSendNow: 'Send',
+  quoteWithReply: 'With reply',
+  quoteEditTitle: 'Click to edit comment',
+  quoteRemoveAria: 'Remove quote',
 }
 
 export type Messages = typeof EN
@@ -484,6 +492,14 @@ const PT_BR: Messages = {
   zoomCodeBlocks: (n: number) => `${n} cód.`,
   zoomLines: (n: number) => `${n} linhas`,
   zoomMsgsCount: (n: number) => `${n} ${n === 1 ? 'msg' : 'msgs'}`,
+  quoteBtn: 'Citar',
+  quoteCommentPlaceholder: 'Adicione um comentário opcional...',
+  quoteReplyPlaceholder: (handle: string) => `Responder a @${handle}...`,
+  quoteSave: 'Salvar',
+  quoteSendNow: 'Enviar',
+  quoteWithReply: 'Com resposta',
+  quoteEditTitle: 'Clique para editar o comentário',
+  quoteRemoveAria: 'Remover citação',
 }
 
 const CATALOG: Record<Locale, Messages> = {

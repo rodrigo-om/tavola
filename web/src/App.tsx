@@ -1,6 +1,8 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { exportFilename, exportToMarkdown } from '../../shared/export.ts'
 import { isDmChannelId, normalizeHandle } from '../../shared/protocol.ts'
+import { formatQuotedReply } from '../../shared/quotes.ts'
+import type { DraftQuote } from '../../shared/quotes.ts'
 import { groupChannelThreads, threadUnreadCount } from '../../shared/threads.ts'
 import type { Actor, BoardEvent, BoardSettings, Channel, Message, Provider, ThreadMeta, ZoomLevel } from '../../shared/types.ts'
 import { ActorModal } from './ActorModal.tsx'
@@ -24,6 +26,8 @@ import { getMessages, loadInitialLocale } from './i18n.ts'
 import type { Locale } from './i18n.ts'
 import { renderMarkdown } from './markdown.ts'
 import { ProviderIcon } from './ProviderIcon.tsx'
+import { QuoteTray, SelectionQuotePopover } from './QuoteUi.tsx'
+import type { PendingQuoteInput } from './QuoteUi.tsx'
 import { SemanticFeed } from './SemanticFeed.tsx'
 import { SettingsModal } from './SettingsModal.tsx'
 import type { FeedWidthMode } from './SettingsModal.tsx'
@@ -106,6 +110,7 @@ export const App = () => {
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null)
   const [myHandle, setMyHandle] = useState(loadStoredHandle)
   const [draft, setDraft] = useState('')
+  const [pendingQuotes, setPendingQuotes] = useState<DraftQuote[]>([])
   const [sending, setSending] = useState(false)
   const [addingChannel, setAddingChannel] = useState(false)
   const [newChannelName, setNewChannelName] = useState('')
@@ -246,6 +251,10 @@ export const App = () => {
     mq.addEventListener('change', onChange)
     return () => mq.removeEventListener('change', onChange)
   }, [])
+
+  useEffect(() => {
+    setPendingQuotes([])
+  }, [activeChannelId])
 
   useEffect(() => {
     setThreadActionsOpen(false)
@@ -1282,8 +1291,27 @@ export const App = () => {
     return set
   }, [mentionCandidates, actors])
 
-  const handleSend = async () => {
-    const body = draft.trim()
+  const addQuote = (input: PendingQuoteInput) => {
+    const id = `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+    setPendingQuotes((prev) => [...prev, { ...input, id }])
+  }
+
+  const updateQuoteComment = (id: string, comment: string) => {
+    setPendingQuotes((prev) => prev.map((q) => (q.id === id ? { ...q, comment } : q)))
+  }
+
+  const removeQuote = (id: string) => {
+    setPendingQuotes((prev) => prev.filter((q) => q.id !== id))
+  }
+
+  const handleSend = async (extraQuote?: PendingQuoteInput) => {
+    const quotesToSend: DraftQuote[] = extraQuote
+      ? [...pendingQuotes, { ...extraQuote, id: 'q_now' }]
+      : pendingQuotes
+    const body =
+      quotesToSend.length > 0
+        ? formatQuotedReply(quotesToSend, draft, normalizedMe)
+        : draft.trim()
     if (!body || sending || isReadOnlyDm) return
     setSending(true)
     setError(null)
@@ -1295,6 +1323,7 @@ export const App = () => {
         body,
       })
       setDraft('')
+      setPendingQuotes([])
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -2017,6 +2046,10 @@ export const App = () => {
                     key={msg.id}
                     className={`message ${isHuman ? 'is-human' : ''} ${highlightedMessageId === msg.id ? 'zoom-target-flash' : ''}`}
                     data-zoom-anchor={msg.id}
+                    data-quote-id={msg.id}
+                    data-quote-seq={msg.seq}
+                    data-quote-author={msg.authorHandle}
+                    data-quote-actor-id={msg.authorActorId}
                   >
                     <div className="zoom-morph-content">
                       <div className="message-meta">
@@ -2088,6 +2121,10 @@ export const App = () => {
                     <article
                       className={`message ${isRootHuman ? 'is-human' : ''} ${meta?.status === 'resolved' ? 'thread-resolved' : ''} ${highlightedMessageId === root.id ? 'zoom-target-flash' : ''}`}
                       data-zoom-anchor={root.id}
+                      data-quote-id={root.id}
+                      data-quote-seq={root.seq}
+                      data-quote-author={root.authorHandle}
+                      data-quote-actor-id={root.authorActorId}
                     >
                       <div className="zoom-morph-content">
                         {(meta?.title || meta?.status === 'resolved' || rootThreadMembers.length > 0) && (
@@ -2232,6 +2269,10 @@ export const App = () => {
                               <article
                                 className={`message reply ${isReplyHuman ? 'is-human' : ''} ${isNewlyRevealed ? 'unread-reveal' : ''} ${highlightedMessageId === reply.id ? 'zoom-target-flash' : ''}`}
                                 data-zoom-anchor={reply.id}
+                                data-quote-id={reply.id}
+                                data-quote-seq={reply.seq}
+                                data-quote-author={reply.authorHandle}
+                                data-quote-actor-id={reply.authorActorId}
                               >
                                 <div className="zoom-morph-content">
                                   <div className="message-meta">
@@ -2325,11 +2366,26 @@ export const App = () => {
           )}
         </div>
 
+        <SelectionQuotePopover
+          feedRef={feedRef}
+          disabled={isReadOnlyDm}
+          sending={sending}
+          t={t}
+          onSaveQuote={addQuote}
+          onSendQuoteNow={(q) => handleSend(q)}
+        />
+
         <div className="composer-wrap">
           {isReadOnlyDm ? (
             <div className="readonly-note">{t.dmReadOnly}</div>
           ) : (
             <>
+              <QuoteTray
+                quotes={pendingQuotes}
+                t={t}
+                onUpdateComment={updateQuoteComment}
+                onRemoveQuote={removeQuote}
+              />
               <div className="mention-bar">
                 <span>{t.mentionInChannel}</span>
                 <button type="button" className="chip" onClick={() => insertMention('all')}>
@@ -2370,6 +2426,7 @@ export const App = () => {
                 onChange={setDraft}
                 onSend={() => void handleSend()}
                 sending={sending}
+                canSendEmpty={pendingQuotes.length > 0}
                 candidates={mentionCandidates}
                 knownHandles={knownMentionHandles}
                 t={t}

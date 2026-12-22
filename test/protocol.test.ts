@@ -16,6 +16,7 @@ import {
   splitComposerHighlights,
 } from '../shared/mentions.ts'
 import { exportFilename, exportToMarkdown, formatLocalTimestamp } from '../shared/export.ts'
+import { formatQuotedReply } from '../shared/quotes.ts'
 import { groupChannelThreads, threadUnreadCount } from '../shared/threads.ts'
 import { analyzeBody, groupMessagesIntoBeats, mentionsViewer, resolveGist, resolveTldr } from '../shared/zoom.ts'
 import type { Message } from '../shared/types.ts'
@@ -374,6 +375,43 @@ describe('shared/protocol', () => {
     assert.equal(beats[0]?.leadGist, 'Asked about PKCE')
     assert.equal(beats[0]?.lastGist, 'Agreed with PKCE')
     assert.equal(beats[1]?.anchorMessageId, 'b3')
+  })
+
+  it('formats inline quotes with optional comments and auto-@mentions peers without self-mentioning', () => {
+    const out = formatQuotedReply(
+      [
+        {
+          id: 'q1',
+          messageId: 'msg_1',
+          seq: 298,
+          authorHandle: 'claude',
+          authorActorId: 'claude-1',
+          text: 'Line one\nLine two',
+          comment: 'Concordo com esse ponto!',
+        },
+        {
+          id: 'q2',
+          messageId: 'msg_2',
+          seq: 299,
+          authorHandle: 'alice',
+          authorActorId: 'alice',
+          text: 'My earlier note',
+          comment: '',
+        },
+      ],
+      'Fechado então.',
+      'alice',
+    )
+    assert.equal(
+      out,
+      [
+        '> @claude (#298):\n> Line one\n> Line two\n\nConcordo com esse ponto!',
+        '> **alice** (#299):\n> My earlier note',
+        'Fechado então.',
+      ].join('\n\n'),
+    )
+    // Auto-mention wakes @claude without waking self (@alice)
+    assert.deepEqual(parseMentions(out), ['claude'])
   })
 })
 

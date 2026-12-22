@@ -431,7 +431,13 @@ export const SemanticFeed = ({
         </div>
 
         {isExpanded && (
-          <div className="zoom-inline-expanded">
+          <div
+            className="zoom-inline-expanded"
+            data-quote-id={msg.id}
+            data-quote-seq={msg.seq}
+            data-quote-author={msg.authorHandle}
+            data-quote-actor-id={msg.authorActorId}
+          >
             <div className="zoom-inline-meta">
               <span>@{msg.authorHandle}</span>
               <span>#{msg.seq} · {formatShortTime(msg.createdAt, locale)}</span>
@@ -537,6 +543,10 @@ export const SemanticFeed = ({
         key={msg.id}
         className={`message zoom-tldr-card ${isReply ? 'reply' : ''} ${isHuman ? 'is-human' : ''} ${isHighlighted ? 'zoom-target-flash' : ''}`}
         data-zoom-anchor={msg.id}
+        data-quote-id={msg.id}
+        data-quote-seq={msg.seq}
+        data-quote-author={msg.authorHandle}
+        data-quote-actor-id={msg.authorActorId}
       >
         <div className="zoom-morph-content">
           <div className="message-meta">

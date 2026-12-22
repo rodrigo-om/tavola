@@ -22,6 +22,7 @@ type ComposerProps = {
   onChange: (next: string) => void
   onSend: () => void
   sending: boolean
+  canSendEmpty?: boolean
   placeholder: string
   candidates: readonly MentionCandidate[]
   knownHandles: ReadonlySet<string>
@@ -33,6 +34,7 @@ export const Composer = ({
   onChange,
   onSend,
   sending,
+  canSendEmpty = false,
   placeholder,
   candidates,
   knownHandles,
@@ -244,7 +246,7 @@ export const Composer = ({
         <button
           type="button"
           className="btn primary"
-          disabled={sending || !value.trim()}
+          disabled={sending || (!value.trim() && !canSendEmpty)}
           onClick={onSend}
         >
           {t.send}
