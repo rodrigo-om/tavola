@@ -379,7 +379,7 @@ export const SemanticFeed = ({
   const renderScanRow = (msg: Message, threadRootId?: string) => {
     const gist = resolveGist(msg.body, msg.gist, msg.tldr)
     const stats = analyzeBody(msg.body)
-    const isHuman = msg.authorKind === 'human'
+    const isHuman = msg.authorKind === 'human' || msg.authorActorId === viewerId
     const isYouMentioned = mentionsViewer(msg, viewerId)
     const isExpanded = expandedInlineIds.has(msg.id)
     const isHighlighted = highlightedMessageId === msg.id
@@ -387,27 +387,29 @@ export const SemanticFeed = ({
     return (
       <div
         key={msg.id}
-        className={`zoom-scan-item ${isHuman ? 'is-human' : ''} ${isHighlighted ? 'zoom-target-flash' : ''}`}
-        data-zoom-anchor={msg.id}
+        className={`zoom-scan-item ${isHuman ? 'is-human' : ''}`}
       >
         <div className="zoom-scan-row">
           <button
             type="button"
-            className={`zoom-scan-bubble ${isHuman ? 'is-human' : ''}`}
+            className={`zoom-scan-bubble ${isHuman ? 'is-human' : ''} ${isHighlighted ? 'zoom-target-flash' : ''}`}
+            data-zoom-anchor={msg.id}
             onClick={() => onZoomToMessage(msg.id, threadRootId)}
             title={`${t.zoomJumpHere} · #${msg.seq} · ${formatShortTime(msg.createdAt, locale)}`}
           >
-            {!isHuman && (
-              <>
-                <ProviderIcon
-                  provider={msg.authorProvider}
-                  size={13}
-                  label={t.providerLabels[msg.authorProvider]}
-                />
-                <span className="zoom-scan-handle">{msg.authorHandle}</span>
-              </>
-            )}
-            <span className="zoom-scan-gist">{gist}</span>
+            <span className="zoom-morph-content zoom-scan-bubble-inner">
+              {!isHuman && (
+                <>
+                  <ProviderIcon
+                    provider={msg.authorProvider}
+                    size={13}
+                    label={t.providerLabels[msg.authorProvider]}
+                  />
+                  <span className="zoom-scan-handle">{msg.authorHandle}</span>
+                </>
+              )}
+              <span className="zoom-scan-gist">{gist}</span>
+            </span>
           </button>
 
           <span className="zoom-scan-side">
@@ -523,6 +525,7 @@ export const SemanticFeed = ({
   const renderTldrCard = (msg: Message, threadRootId?: string, isReply = false) => {
     const tldr = resolveTldr(msg.body, msg.tldr)
     const stats = analyzeBody(msg.body)
+    const isHuman = msg.authorKind === 'human' || msg.authorActorId === viewerId
     const isYouMentioned = mentionsViewer(msg, viewerId)
     const expandable = hasExtraDetail(msg, tldr, stats.codeBlockCount)
     const isExpanded = expandedInlineIds.has(msg.id)
@@ -532,74 +535,76 @@ export const SemanticFeed = ({
     return (
       <article
         key={msg.id}
-        className={`message zoom-tldr-card ${isReply ? 'reply' : ''} ${msg.authorKind === 'human' ? 'is-human' : ''} ${isHighlighted ? 'zoom-target-flash' : ''}`}
+        className={`message zoom-tldr-card ${isReply ? 'reply' : ''} ${isHuman ? 'is-human' : ''} ${isHighlighted ? 'zoom-target-flash' : ''}`}
         data-zoom-anchor={msg.id}
       >
-        <div className="message-meta">
-          <div className="message-author">
-            <ProviderIcon
-              provider={msg.authorProvider}
-              size={14}
-              label={t.providerLabels[msg.authorProvider]}
-            />
-            <button
-              type="button"
-              className="author-btn"
-              onClick={() => authorActor && onInspectActor(authorActor.id)}
-            >
-              @{msg.authorHandle}
-            </button>
-            <span className="message-time">
-              #{msg.seq} · {formatShortTime(msg.createdAt, locale)}
-            </span>
-            {isYouMentioned && <span className="zoom-you-badge">{t.zoomYouBadge}</span>}
-            {msg.loopSuppressed && <span className="msg-flag warn">{t.awaitingHuman}</span>}
-            {!msg.notify && <span className="msg-flag">{t.silent}</span>}
-          </div>
-          <div className="zoom-tldr-actions">
-            {expandable && (
+        <div className="zoom-morph-content">
+          <div className="message-meta">
+            <div className="message-author">
+              <ProviderIcon
+                provider={msg.authorProvider}
+                size={14}
+                label={t.providerLabels[msg.authorProvider]}
+              />
+              <button
+                type="button"
+                className="author-btn"
+                onClick={() => authorActor && onInspectActor(authorActor.id)}
+              >
+                @{msg.authorHandle}
+              </button>
+              <span className="message-time">
+                #{msg.seq} · {formatShortTime(msg.createdAt, locale)}
+              </span>
+              {isYouMentioned && <span className="zoom-you-badge">{t.zoomYouBadge}</span>}
+              {msg.loopSuppressed && <span className="msg-flag warn">{t.awaitingHuman}</span>}
+              {!msg.notify && <span className="msg-flag">{t.silent}</span>}
+            </div>
+            <div className="zoom-tldr-actions">
+              {expandable && (
+                <button
+                  type="button"
+                  className="btn ghost zoom-card-btn"
+                  onClick={() => onToggleInlineExpand(msg.id)}
+                >
+                  {isExpanded ? t.zoomCollapseInline : t.zoomExpandInline}
+                </button>
+              )}
               <button
                 type="button"
                 className="btn ghost zoom-card-btn"
-                onClick={() => onToggleInlineExpand(msg.id)}
+                onClick={() => onZoomToMessage(msg.id, threadRootId)}
+                title={t.zoomJumpHere}
               >
-                {isExpanded ? t.zoomCollapseInline : t.zoomExpandInline}
+                ↗
               </button>
-            )}
-            <button
-              type="button"
-              className="btn ghost zoom-card-btn"
-              onClick={() => onZoomToMessage(msg.id, threadRootId)}
-              title={t.zoomJumpHere}
-            >
-              ↗
-            </button>
+            </div>
           </div>
-        </div>
 
-        {isExpanded ? (
-          <div
-            className="message-body"
-            dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.body) }}
-          />
-        ) : (
-          <>
+          {isExpanded ? (
             <div
-              className="zoom-tldr-body message-body"
-              dangerouslySetInnerHTML={{ __html: renderMarkdown(tldr) }}
+              className="message-body"
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.body) }}
             />
-            {expandable && (
-              <div className="zoom-tldr-foot">
-                {stats.codeBlockCount > 0 && (
-                  <span className="zoom-mini-badge">{t.zoomCodeBlocks(stats.codeBlockCount)}</span>
-                )}
-                {stats.lineCount > 4 && (
-                  <span className="zoom-mini-badge">{t.zoomLines(stats.lineCount)}</span>
-                )}
-              </div>
-            )}
-          </>
-        )}
+          ) : (
+            <>
+              <div
+                className="zoom-tldr-body message-body"
+                dangerouslySetInnerHTML={{ __html: renderMarkdown(tldr) }}
+              />
+              {expandable && (
+                <div className="zoom-tldr-foot">
+                  {stats.codeBlockCount > 0 && (
+                    <span className="zoom-mini-badge">{t.zoomCodeBlocks(stats.codeBlockCount)}</span>
+                  )}
+                  {stats.lineCount > 4 && (
+                    <span className="zoom-mini-badge">{t.zoomLines(stats.lineCount)}</span>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </div>
       </article>
     )
   }

@@ -779,19 +779,50 @@ body,
   color: var(--text);
 }
 
+.feed-column {
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
 .message {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  align-self: flex-start;
+  max-width: min(88%, 720px);
   padding: 10px 14px;
-  border-radius: var(--radius);
+  border-radius: 12px;
   background: var(--bg-subtle);
   border: 1px solid var(--border);
+  will-change: transform;
+}
+
+.message.is-human {
+  align-self: flex-end;
+  max-width: min(84%, 660px);
+  background: color-mix(in srgb, var(--accent) 11%, var(--bg-subtle));
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--border));
+}
+
+.zoom-morph-content {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  width: 100%;
 }
 
 .message.reply {
   margin-left: 0;
   border-left: 1px solid var(--border);
+}
+
+.message.reply.is-human {
+  border-left-color: color-mix(in srgb, var(--accent) 36%, var(--border));
 }
 
 .message.reply.unread-reveal {
@@ -1637,8 +1668,17 @@ body,
     gap: 8px;
   }
 
+  .feed-column {
+    gap: 8px;
+  }
+
   .message {
     padding: 8px 10px;
+    max-width: 94%;
+  }
+
+  .message.is-human {
+    max-width: 90%;
   }
 
   .message-meta {
@@ -1880,21 +1920,12 @@ html.tauri-mac .topbar {
   text-align: center;
 }
 
-@keyframes zoomStageIn {
-  from {
-    opacity: 0.65;
-    transform: scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
 .zoom-stage {
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  animation: zoomStageIn 150ms ease-out;
 }
 
 .zoom-level-1 {
@@ -2092,8 +2123,6 @@ html.tauri-mac .topbar {
 /* Level 2: Scan C (Centered Condensed Conversation) */
 .zoom-scan-column {
   width: 100%;
-  max-width: 720px;
-  margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -2165,8 +2194,7 @@ html.tauri-mac .topbar {
 .zoom-scan-bubble {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  max-width: min(86%, 600px);
+  max-width: min(86%, 640px);
   padding: 7px 12px;
   border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
@@ -2177,7 +2205,17 @@ html.tauri-mac .topbar {
   text-align: left;
   cursor: pointer;
   min-width: 0;
+  will-change: transform;
   transition: border-color 120ms ease, background 120ms ease;
+}
+
+.zoom-scan-bubble-inner {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .zoom-scan-bubble:hover {
@@ -2255,7 +2293,7 @@ html.tauri-mac .topbar {
 }
 
 .zoom-tldr-card.is-human {
-  border-left: 2px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+  align-self: flex-end;
 }
 
 .zoom-tldr-body {

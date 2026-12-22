@@ -142,7 +142,15 @@ export const App = () => {
   const threadActionsRef = useRef<HTMLDivElement | null>(null)
   const zoomLevelRef = useRef<ZoomLevel>(zoomLevel)
   zoomLevelRef.current = zoomLevel
-  const pendingZoomAnchorRef = useRef<{ id: string; offsetTop: number } | null>(null)
+  const pendingFlipRef = useRef<{
+    fromLevel: ZoomLevel
+    toLevel: ZoomLevel
+    anchorId: string | null
+    offsetTop: number
+    focalY: number
+    prevRects: Map<string, { left: number; right: number; top: number; width: number; height: number }>
+  } | null>(null)
+  const runningAnimationsRef = useRef<Animation[]>([])
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const activeChannelRef = useRef(activeChannelId)
   activeChannelRef.current = activeChannelId
@@ -215,25 +223,58 @@ export const App = () => {
     setExpandedInlineIds(new Set())
   }, [activeChannelId, activeThreadId])
 
-  const captureZoomAnchor = (focalClientY?: number): { id: string; offsetTop: number } | null => {
+  const captureFlipSnapshot = (
+    fromLevel: ZoomLevel,
+    toLevel: ZoomLevel,
+    opts?: { focalClientY?: number; anchorId?: string },
+  ) => {
     const feed = feedRef.current
     if (!feed) return null
     const feedRect = feed.getBoundingClientRect()
-    const targetY = focalClientY ?? feedRect.top + feedRect.height * 0.38
+    const focalY = opts?.focalClientY ?? feedRect.top + feedRect.height * 0.4
     const nodes = feed.querySelectorAll<HTMLElement>('[data-zoom-anchor]')
+    const prevRects = new Map<
+      string,
+      { left: number; right: number; top: number; width: number; height: number }
+    >()
+
     let best: { id: string; offsetTop: number; dist: number } | null = null
     for (const el of nodes) {
       const id = el.dataset.zoomAnchor
       if (!id) continue
       const rect = el.getBoundingClientRect()
-      if (rect.bottom < feedRect.top || rect.top > feedRect.bottom) continue
-      const center = (rect.top + rect.bottom) / 2
-      const dist = Math.abs(center - targetY)
-      if (!best || dist < best.dist) {
-        best = { id, offsetTop: rect.top - feedRect.top, dist }
+      if (rect.bottom < feedRect.top - 260 || rect.top > feedRect.bottom + 260) continue
+      prevRects.set(id, {
+        left: rect.left,
+        right: rect.right,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+      })
+      if (rect.bottom >= feedRect.top && rect.top <= feedRect.bottom) {
+        const center = (rect.top + rect.bottom) / 2
+        const dist = Math.abs(center - focalY)
+        if (!best || dist < best.dist) {
+          best = { id, offsetTop: rect.top - feedRect.top, dist }
+        }
       }
     }
-    return best ? { id: best.id, offsetTop: best.offsetTop } : null
+
+    const anchorId = opts?.anchorId ?? best?.id ?? null
+    const explicitOffset = opts?.anchorId
+      ? prevRects.get(opts.anchorId)
+        ? prevRects.get(opts.anchorId)!.top - feedRect.top
+        : Math.min(120, feed.clientHeight * 0.24)
+      : (best?.offsetTop ?? feed.clientHeight * 0.35)
+
+    return {
+      fromLevel,
+      toLevel,
+      anchorId,
+      offsetTop: Math.max(12, Math.min(explicitOffset, feed.clientHeight - 60)),
+      focalY,
+      prevRects,
+    }
   }
 
   const changeZoomLevel = (
@@ -242,11 +283,8 @@ export const App = () => {
   ) => {
     const clamped = Math.max(1, Math.min(4, nextLevel)) as ZoomLevel
     const feed = feedRef.current
-    if (opts?.anchorId) {
-      const targetOffset = feed ? Math.min(110, feed.clientHeight * 0.22) : 80
-      pendingZoomAnchorRef.current = { id: opts.anchorId, offsetTop: targetOffset }
-    } else if (clamped !== zoomLevelRef.current) {
-      pendingZoomAnchorRef.current = captureZoomAnchor(opts?.focalClientY)
+    if (clamped !== zoomLevelRef.current) {
+      pendingFlipRef.current = captureFlipSnapshot(zoomLevelRef.current, clamped, opts)
     }
     if (opts?.flash && opts.anchorId) {
       setHighlightedMessageId(opts.anchorId)
@@ -256,7 +294,6 @@ export const App = () => {
     if (clamped !== zoomLevelRef.current) {
       setZoomLevel(clamped)
     } else if (opts?.anchorId && feed) {
-      // Already at target zoom level — still scroll cleanly to anchor.
       const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(opts.anchorId) : opts.anchorId
       const target = feed.querySelector<HTMLElement>(`[data-zoom-anchor="${escaped}"]`)
       if (target) {
@@ -286,31 +323,134 @@ export const App = () => {
     changeZoomLevel(4, { anchorId: messageId, flash: true })
   }
 
-  // Restore scroll anchor synchronously after zoom-level DOM change so the user never loses their place.
+  // Restore scroll anchor synchronously & run 60fps FLIP geometry morph + blur crossfade.
   useLayoutEffect(() => {
-    const pending = pendingZoomAnchorRef.current
-    if (!pending) return
-    pendingZoomAnchorRef.current = null
+    const snap = pendingFlipRef.current
+    if (!snap) return
+    pendingFlipRef.current = null
     const feed = feedRef.current
     if (!feed) return
 
-    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(pending.id) : pending.id
-    let target = feed.querySelector<HTMLElement>(`[data-zoom-anchor="${escaped}"]`)
-    if (!target) {
-      const groups = feed.querySelectorAll<HTMLElement>('[data-zoom-ids]')
-      for (const g of groups) {
-        const ids = (g.dataset.zoomIds ?? '').split(',')
-        if (ids.includes(pending.id)) {
-          target = g
-          break
+    // Cancel any overlapping zoom animations from rapid consecutive steps.
+    for (const anim of runningAnimationsRef.current) {
+      anim.cancel()
+    }
+    runningAnimationsRef.current = []
+
+    // 1. Restore scroll position anchored to the focal bubble before measuring final rects.
+    if (snap.anchorId) {
+      const escaped =
+        typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(snap.anchorId) : snap.anchorId
+      let target = feed.querySelector<HTMLElement>(`[data-zoom-anchor="${escaped}"]`)
+      if (!target) {
+        const groups = feed.querySelectorAll<HTMLElement>('[data-zoom-ids]')
+        for (const g of groups) {
+          const ids = (g.dataset.zoomIds ?? '').split(',')
+          if (ids.includes(snap.anchorId)) {
+            target = g
+            break
+          }
         }
       }
+      if (target) {
+        const feedRect = feed.getBoundingClientRect()
+        const targetRect = target.getBoundingClientRect()
+        const delta = targetRect.top - feedRect.top - snap.offsetTop
+        feed.scrollTop = Math.max(0, feed.scrollTop + delta)
+      }
     }
-    if (!target) return
+
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return
+    }
+
+    // 2. FLIP-morph every visible bubble (width, height, Y glide) + blur-crossfade its inner text.
     const feedRect = feed.getBoundingClientRect()
-    const targetRect = target.getBoundingClientRect()
-    const delta = targetRect.top - feedRect.top - pending.offsetTop
-    feed.scrollTop = Math.max(0, feed.scrollTop + delta)
+    const zoomingIn = snap.toLevel > snap.fromLevel
+    const easing = 'cubic-bezier(0.22, 1, 0.36, 1)'
+    const duration = 340
+    const nextNodes = feed.querySelectorAll<HTMLElement>('[data-zoom-anchor]')
+    const animations: Animation[] = []
+
+    for (const el of nextNodes) {
+      const id = el.dataset.zoomAnchor
+      if (!id) continue
+      const nextRect = el.getBoundingClientRect()
+      if (nextRect.bottom < feedRect.top - 180 || nextRect.top > feedRect.bottom + 180) continue
+
+      const prev = snap.prevRects.get(id)
+      const isHuman = el.classList.contains('is-human')
+      const originX = isHuman ? 'right' : 'left'
+
+      if (prev && nextRect.width > 1 && nextRect.height > 1) {
+        const dx = isHuman ? prev.right - nextRect.right : prev.left - nextRect.left
+        const dy = prev.top - nextRect.top
+        const sx = Math.max(0.28, Math.min(2.6, prev.width / nextRect.width))
+        const sy = Math.max(0.16, Math.min(3.8, prev.height / nextRect.height))
+
+        if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5 || Math.abs(sx - 1) > 0.02 || Math.abs(sy - 1) > 0.02) {
+          animations.push(
+            el.animate(
+              [
+                {
+                  transformOrigin: `${originX} top`,
+                  transform: `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`,
+                },
+                {
+                  transformOrigin: `${originX} top`,
+                  transform: 'translate(0, 0) scale(1, 1)',
+                },
+              ],
+              { duration, easing },
+            ),
+          )
+        }
+
+        const inner = el.querySelector<HTMLElement>('.zoom-morph-content')
+        if (inner) {
+          animations.push(
+            inner.animate(
+              [
+                { opacity: 0, filter: 'blur(3.5px)' },
+                { opacity: 0.18, filter: 'blur(2px)', offset: 0.32 },
+                { opacity: 1, filter: 'blur(0px)' },
+              ],
+              { duration, easing: 'ease-out' },
+            ),
+          )
+        }
+      } else {
+        // Newly revealed bubble entering the viewport glides smoothly toward/away from the focal Y.
+        const center = nextRect.top + nextRect.height / 2
+        const sign = center < snap.focalY ? -1 : 1
+        const startDy = zoomingIn ? sign * -28 : sign * 52
+        const startScale = zoomingIn ? 0.94 : 1.04
+        animations.push(
+          el.animate(
+            [
+              {
+                transformOrigin: `${originX} center`,
+                opacity: 0,
+                transform: `translateY(${startDy}px) scale(${startScale})`,
+                filter: 'blur(2.5px)',
+              },
+              {
+                transformOrigin: `${originX} center`,
+                opacity: 1,
+                transform: 'translateY(0) scale(1)',
+                filter: 'blur(0px)',
+              },
+            ],
+            { duration: 310, easing },
+          ),
+        )
+      }
+    }
+
+    runningAnimationsRef.current = animations
   }, [zoomLevel, activeThreadId])
 
   // Pinch-to-zoom (touch 2-finger pinch + trackpad/desktop Ctrl+Wheel) directly on the message feed.
@@ -1752,127 +1892,135 @@ export const App = () => {
               onInspectActor={(id) => setInspectedActorId(id)}
             />
           ) : activeThreadId ? (
-            visibleMessages.map((msg) => {
-              const authorActor = actorById.get(msg.authorActorId)
-              return (
-                <article
-                  key={msg.id}
-                  className={`message ${highlightedMessageId === msg.id ? 'zoom-target-flash' : ''}`}
-                  data-zoom-anchor={msg.id}
-                >
-                  <div className="message-meta">
-                    <div className="message-author">
-                      <ProviderIcon
-                        provider={msg.authorProvider}
-                        size={15}
-                        label={t.providerLabels[msg.authorProvider]}
-                      />
-                      <button
-                        type="button"
-                        className="author-btn"
-                        onClick={() => authorActor && setInspectedActorId(authorActor.id)}
-                        title={
-                          authorActor
-                            ? t.inspectOrigin(authorActor.id, authorActor.sessionName)
-                            : msg.authorActorId
-                        }
-                      >
-                        @{msg.authorHandle}
-                      </button>
-                      <span className="message-time">
-                        #{msg.seq} · {formatTime(msg.createdAt, locale)}
-                      </span>
-                      {msg.loopSuppressed && (
-                        <span className="msg-flag warn" title={t.awaitingHumanTitle}>
-                          {t.awaitingHuman}
-                        </span>
-                      )}
-                      {!msg.notify && (
-                        <span className="msg-flag" title={t.silentTitle}>
-                          {t.silent}
-                        </span>
-                      )}
-                    </div>
-                    <CopyButton text={msg.body} t={t} />
-                  </div>
-                  <div
-                    className="message-body"
-                    dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.body) }}
-                  />
-                </article>
-              )
-            })
-          ) : (
-            threadGroups.map(({ root, replies, latestSeq }) => {
-              const rootActor = actorById.get(root.authorActorId)
-              const meta = threadById.get(root.id)
-              const rootThreadMembers = actors.filter((a) =>
-                a.threads.some((m) => m.threadId === root.id),
-              )
-              const collapsedAtSeq = collapsedThreads[root.id]
-              const isCollapsed = collapsedAtSeq !== undefined
-              const unread = threadUnreadCount(replies, collapsedAtSeq, normalizedMe)
-              const unreadMarkerSeq = expandedUnreadAfter[root.id]
-              const firstUnreadReplyId =
-                unreadMarkerSeq !== undefined
-                  ? replies.find((r) => r.seq > unreadMarkerSeq && r.authorActorId !== normalizedMe)?.id
-                  : undefined
-              const replyProviders: Provider[] = [...new Set(replies.map((r) => r.authorProvider))]
-              const lastReply = replies[replies.length - 1]
-
-              return (
-                <div key={root.id} className="thread-group">
+            <div className="feed-column">
+              {visibleMessages.map((msg) => {
+                const authorActor = actorById.get(msg.authorActorId)
+                const isHuman = msg.authorKind === 'human' || msg.authorActorId === normalizedMe
+                return (
                   <article
-                    className={`message ${meta?.status === 'resolved' ? 'thread-resolved' : ''} ${highlightedMessageId === root.id ? 'zoom-target-flash' : ''}`}
-                    data-zoom-anchor={root.id}
+                    key={msg.id}
+                    className={`message ${isHuman ? 'is-human' : ''} ${highlightedMessageId === msg.id ? 'zoom-target-flash' : ''}`}
+                    data-zoom-anchor={msg.id}
                   >
-                    {(meta?.title || meta?.status === 'resolved' || rootThreadMembers.length > 0) && (
-                      <div className="thread-card-header">
-                        {meta?.title && <span className="thread-card-title">{meta.title}</span>}
-                        {meta?.status === 'resolved' && (
-                          <span className="msg-flag resolved">{t.threadResolved}</span>
-                        )}
-                        {rootThreadMembers.length > 0 && (
-                          <span className="msg-flag">{t.threadMembersBadge(rootThreadMembers.length)}</span>
-                        )}
-                      </div>
-                    )}
-                    <div className="message-meta">
-                      <div className="message-author">
-                        <ProviderIcon
-                          provider={root.authorProvider}
-                          size={15}
-                          label={t.providerLabels[root.authorProvider]}
-                        />
-                        <button
-                          type="button"
-                          className="author-btn"
-                          onClick={() => rootActor && setInspectedActorId(rootActor.id)}
-                          title={
-                            rootActor
-                              ? t.inspectOrigin(rootActor.id, rootActor.sessionName)
-                              : root.authorActorId
-                          }
-                        >
-                          @{root.authorHandle}
-                        </button>
-                        <span className="message-time">
-                          #{root.seq} · {formatTime(root.createdAt, locale)}
-                        </span>
-                        {root.loopSuppressed && (
-                          <span className="msg-flag warn" title={t.awaitingHumanTitle}>
-                            {t.awaitingHuman}
+                    <div className="zoom-morph-content">
+                      <div className="message-meta">
+                        <div className="message-author">
+                          <ProviderIcon
+                            provider={msg.authorProvider}
+                            size={15}
+                            label={t.providerLabels[msg.authorProvider]}
+                          />
+                          <button
+                            type="button"
+                            className="author-btn"
+                            onClick={() => authorActor && setInspectedActorId(authorActor.id)}
+                            title={
+                              authorActor
+                                ? t.inspectOrigin(authorActor.id, authorActor.sessionName)
+                                : msg.authorActorId
+                            }
+                          >
+                            @{msg.authorHandle}
+                          </button>
+                          <span className="message-time">
+                            #{msg.seq} · {formatTime(msg.createdAt, locale)}
                           </span>
-                        )}
-                        {!root.notify && (
-                          <span className="msg-flag" title={t.silentTitle}>
-                            {t.silent}
-                          </span>
-                        )}
+                          {msg.loopSuppressed && (
+                            <span className="msg-flag warn" title={t.awaitingHumanTitle}>
+                              {t.awaitingHuman}
+                            </span>
+                          )}
+                          {!msg.notify && (
+                            <span className="msg-flag" title={t.silentTitle}>
+                              {t.silent}
+                            </span>
+                          )}
+                        </div>
+                        <CopyButton text={msg.body} t={t} />
                       </div>
-                      <div className="message-actions">
-                        <CopyButton text={root.body} t={t} />
-                        {replies.length > 0 && (
+                      <div
+                        className="message-body"
+                        dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.body) }}
+                      />
+                    </div>
+                  </article>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="feed-column">
+              {threadGroups.map(({ root, replies, latestSeq }) => {
+                const rootActor = actorById.get(root.authorActorId)
+                const isRootHuman = root.authorKind === 'human' || root.authorActorId === normalizedMe
+                const meta = threadById.get(root.id)
+                const rootThreadMembers = actors.filter((a) =>
+                  a.threads.some((m) => m.threadId === root.id),
+                )
+                const collapsedAtSeq = collapsedThreads[root.id]
+                const isCollapsed = collapsedAtSeq !== undefined
+                const unread = threadUnreadCount(replies, collapsedAtSeq, normalizedMe)
+                const unreadMarkerSeq = expandedUnreadAfter[root.id]
+                const firstUnreadReplyId =
+                  unreadMarkerSeq !== undefined
+                    ? replies.find((r) => r.seq > unreadMarkerSeq && r.authorActorId !== normalizedMe)?.id
+                    : undefined
+                const replyProviders: Provider[] = [...new Set(replies.map((r) => r.authorProvider))]
+                const lastReply = replies[replies.length - 1]
+
+                return (
+                  <div key={root.id} className="thread-group">
+                    <article
+                      className={`message ${isRootHuman ? 'is-human' : ''} ${meta?.status === 'resolved' ? 'thread-resolved' : ''} ${highlightedMessageId === root.id ? 'zoom-target-flash' : ''}`}
+                      data-zoom-anchor={root.id}
+                    >
+                      <div className="zoom-morph-content">
+                        {(meta?.title || meta?.status === 'resolved' || rootThreadMembers.length > 0) && (
+                          <div className="thread-card-header">
+                            {meta?.title && <span className="thread-card-title">{meta.title}</span>}
+                            {meta?.status === 'resolved' && (
+                              <span className="msg-flag resolved">{t.threadResolved}</span>
+                            )}
+                            {rootThreadMembers.length > 0 && (
+                              <span className="msg-flag">{t.threadMembersBadge(rootThreadMembers.length)}</span>
+                            )}
+                          </div>
+                        )}
+                        <div className="message-meta">
+                          <div className="message-author">
+                            <ProviderIcon
+                              provider={root.authorProvider}
+                              size={15}
+                              label={t.providerLabels[root.authorProvider]}
+                            />
+                            <button
+                              type="button"
+                              className="author-btn"
+                              onClick={() => rootActor && setInspectedActorId(rootActor.id)}
+                              title={
+                                rootActor
+                                  ? t.inspectOrigin(rootActor.id, rootActor.sessionName)
+                                  : root.authorActorId
+                              }
+                            >
+                              @{root.authorHandle}
+                            </button>
+                            <span className="message-time">
+                              #{root.seq} · {formatTime(root.createdAt, locale)}
+                            </span>
+                            {root.loopSuppressed && (
+                              <span className="msg-flag warn" title={t.awaitingHumanTitle}>
+                                {t.awaitingHuman}
+                              </span>
+                            )}
+                            {!root.notify && (
+                              <span className="msg-flag" title={t.silentTitle}>
+                                {t.silent}
+                              </span>
+                            )}
+                          </div>
+                          <div className="message-actions">
+                            <CopyButton text={root.body} t={t} />
+                            {replies.length > 0 && (
                           <ThreadMenu
                             buildText={() => buildMarkdown(root.id)}
                             onDownload={() => void handleDownload(root.id)}
@@ -1899,6 +2047,7 @@ export const App = () => {
                         <strong>{t.threadSummaryHeader}:</strong> {previewText(meta.summary)}
                       </button>
                     )}
+                      </div>
                   </article>
 
                   {replies.length > 0 && isCollapsed && (
@@ -1955,6 +2104,8 @@ export const App = () => {
                             unreadMarkerSeq !== undefined &&
                             reply.seq > unreadMarkerSeq &&
                             reply.authorActorId !== normalizedMe
+                          const isReplyHuman =
+                            reply.authorKind === 'human' || reply.authorActorId === normalizedMe
                           return (
                             <Fragment key={reply.id}>
                               {firstUnreadReplyId === reply.id && (
@@ -1963,48 +2114,50 @@ export const App = () => {
                                 </div>
                               )}
                               <article
-                                className={`message reply ${isNewlyRevealed ? 'unread-reveal' : ''} ${highlightedMessageId === reply.id ? 'zoom-target-flash' : ''}`}
+                                className={`message reply ${isReplyHuman ? 'is-human' : ''} ${isNewlyRevealed ? 'unread-reveal' : ''} ${highlightedMessageId === reply.id ? 'zoom-target-flash' : ''}`}
                                 data-zoom-anchor={reply.id}
                               >
-                                <div className="message-meta">
-                                  <div className="message-author">
-                                    <ProviderIcon
-                                      provider={reply.authorProvider}
-                                      size={15}
-                                      label={t.providerLabels[reply.authorProvider]}
-                                    />
-                                    <button
-                                      type="button"
-                                      className="author-btn"
-                                      onClick={() => replyActor && setInspectedActorId(replyActor.id)}
-                                      title={
-                                        replyActor
-                                          ? t.inspectOrigin(replyActor.id, replyActor.sessionName)
-                                          : reply.authorActorId
-                                      }
-                                    >
-                                      @{reply.authorHandle}
-                                    </button>
-                                    <span className="message-time">
-                                      #{reply.seq} · {formatTime(reply.createdAt, locale)}
-                                    </span>
-                                    {reply.loopSuppressed && (
-                                      <span className="msg-flag warn" title={t.awaitingHumanTitle}>
-                                        {t.awaitingHuman}
+                                <div className="zoom-morph-content">
+                                  <div className="message-meta">
+                                    <div className="message-author">
+                                      <ProviderIcon
+                                        provider={reply.authorProvider}
+                                        size={15}
+                                        label={t.providerLabels[reply.authorProvider]}
+                                      />
+                                      <button
+                                        type="button"
+                                        className="author-btn"
+                                        onClick={() => replyActor && setInspectedActorId(replyActor.id)}
+                                        title={
+                                          replyActor
+                                            ? t.inspectOrigin(replyActor.id, replyActor.sessionName)
+                                            : reply.authorActorId
+                                        }
+                                      >
+                                        @{reply.authorHandle}
+                                      </button>
+                                      <span className="message-time">
+                                        #{reply.seq} · {formatTime(reply.createdAt, locale)}
                                       </span>
-                                    )}
-                                    {!reply.notify && (
-                                      <span className="msg-flag" title={t.silentTitle}>
-                                        {t.silent}
-                                      </span>
-                                    )}
+                                      {reply.loopSuppressed && (
+                                        <span className="msg-flag warn" title={t.awaitingHumanTitle}>
+                                          {t.awaitingHuman}
+                                        </span>
+                                      )}
+                                      {!reply.notify && (
+                                        <span className="msg-flag" title={t.silentTitle}>
+                                          {t.silent}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <CopyButton text={reply.body} t={t} />
                                   </div>
-                                  <CopyButton text={reply.body} t={t} />
+                                  <div
+                                    className="message-body"
+                                    dangerouslySetInnerHTML={{ __html: renderMarkdown(reply.body) }}
+                                  />
                                 </div>
-                                <div
-                                  className="message-body"
-                                  dangerouslySetInnerHTML={{ __html: renderMarkdown(reply.body) }}
-                                />
                               </article>
                             </Fragment>
                           )
@@ -2051,7 +2204,8 @@ export const App = () => {
                   )}
                 </div>
               )
-            })
+            })}
+            </div>
           )}
         </div>
 
