@@ -223,12 +223,16 @@ const EN = {
   zoomExpandInline: 'Expand',
   zoomCollapseInline: 'Collapse',
   zoomJumpHere: 'Zoom in here',
-  zoomQuestionBadge: 'question',
+  zoomYouBadge: '@you',
+  zoomYouCount: (n: number) => (n > 1 ? `@you ×${n}` : '@you'),
+  zoomThreadTag: '↳ thread',
+  zoomSummaryLabel: 'Summary',
+  zoomLatestLabel: 'Latest',
+  zoomToday: 'Today',
+  zoomYesterday: 'Yesterday',
   zoomCodeBlocks: (n: number) => `${n} code`,
   zoomLines: (n: number) => `${n} lines`,
   zoomMsgsCount: (n: number) => `${n} ${n === 1 ? 'msg' : 'msgs'}`,
-  zoomQuestionsCount: (n: number) => `${n} ${n === 1 ? 'question' : 'questions'}`,
-  zoomStandaloneTopic: 'Channel updates',
 }
 
 export type Messages = typeof EN
@@ -454,12 +458,16 @@ const PT_BR: Messages = {
   zoomExpandInline: 'Expandir',
   zoomCollapseInline: 'Recolher',
   zoomJumpHere: 'Abrir aqui',
-  zoomQuestionBadge: 'pergunta',
+  zoomYouBadge: '@você',
+  zoomYouCount: (n: number) => (n > 1 ? `@você ×${n}` : '@você'),
+  zoomThreadTag: '↳ thread',
+  zoomSummaryLabel: 'Resumo',
+  zoomLatestLabel: 'Última',
+  zoomToday: 'Hoje',
+  zoomYesterday: 'Ontem',
   zoomCodeBlocks: (n: number) => `${n} cód.`,
   zoomLines: (n: number) => `${n} linhas`,
   zoomMsgsCount: (n: number) => `${n} ${n === 1 ? 'msg' : 'msgs'}`,
-  zoomQuestionsCount: (n: number) => `${n} ${n === 1 ? 'pergunta' : 'perguntas'}`,
-  zoomStandaloneTopic: 'Mensagens soltas',
 }
 
 const CATALOG: Record<Locale, Messages> = {

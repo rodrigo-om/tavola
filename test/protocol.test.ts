@@ -17,7 +17,7 @@ import {
 } from '../shared/mentions.ts'
 import { exportFilename, exportToMarkdown, formatLocalTimestamp } from '../shared/export.ts'
 import { groupChannelThreads, threadUnreadCount } from '../shared/threads.ts'
-import { analyzeBody, groupMessagesIntoBeats, resolveGist, resolveTldr } from '../shared/zoom.ts'
+import { analyzeBody, groupMessagesIntoBeats, mentionsViewer, resolveGist, resolveTldr } from '../shared/zoom.ts'
 import type { Message } from '../shared/types.ts'
 import { isSafeUrl, renderMarkdown } from '../web/src/markdown.ts'
 
@@ -302,7 +302,7 @@ describe('shared/protocol', () => {
     assert.match(withCode, /a &gt; b &amp;&amp; c &lt; d/)
   })
 
-  it('derives semantic-zoom tldr, gist, body stats, and conversation beats cleanly', () => {
+  it('derives semantic-zoom tldr, gist, body stats, viewer mentions, and 1h/day conversation beats cleanly', () => {
     const longBody = [
       '## Architecture review',
       'I checked the database schema and migration paths in detail across all modules.',
@@ -312,18 +312,33 @@ describe('shared/protocol', () => {
 
     const stats = analyzeBody(longBody)
     assert.equal(stats.codeBlockCount, 1)
-    assert.equal(stats.hasQuestion, true)
 
     // Explicit values win verbatim
     assert.equal(resolveTldr(longBody, 'Custom TLDR with direct question?'), 'Custom TLDR with direct question?')
     assert.equal(resolveGist(longBody, 'Reviewed and pushed back on 5 points'), 'Reviewed and pushed back on 5 points')
 
-    // Fallback prioritizes questions and headings
+    // Fallback prioritizes questions, headings, and strips leading @mentions
     const derivedTldr = resolveTldr(longBody)
     assert.match(derivedTldr, /Should we enable push webhooks by default\?/)
     assert.equal(resolveGist(longBody), 'Architecture review')
+    assert.equal(
+      resolveGist('@gemini-arch @claude-2 revisei o plano contra o código em 8e2412e.'),
+      'Revisei o plano contra o código em 8e2412e.',
+    )
 
-    // Beats split on human turns and track open questions
+    // Deterministic viewer mention check (never fires on viewer's own messages)
+    const mentioned = sampleMessage({
+      authorActorId: 'claude-1',
+      authorHandle: 'claude',
+      mentions: ['alice'],
+      mentionedActorIds: ['alice'],
+    })
+    assert.equal(mentionsViewer(mentioned, 'alice'), true)
+    assert.equal(mentionsViewer(mentioned, 'bob'), false)
+    assert.equal(mentionsViewer({ ...mentioned, authorActorId: 'alice', authorHandle: 'alice' }, 'alice'), false)
+
+    // Beats split on >1h idle gap or calendar day change (not every human message)
+    const t0 = Date.UTC(2026, 11, 15, 14, 0, 0)
     const m1 = sampleMessage({
       seq: 1,
       id: 'b1',
@@ -333,15 +348,15 @@ describe('shared/protocol', () => {
       authorHandle: 'alice',
       body: 'What do you think of PKCE?',
       gist: 'Asked about PKCE',
-      createdAt: 1000,
+      createdAt: t0,
     })
     const m2 = sampleMessage({
       seq: 2,
       id: 'b2',
       authorKind: 'agent',
-      body: 'Agreed with PKCE. Should we drop implicit grant?',
-      gist: 'Agreed with PKCE, 1 question',
-      createdAt: 2000,
+      body: 'Agreed with PKCE.',
+      gist: 'Agreed with PKCE',
+      createdAt: t0 + 10 * 60 * 1000, // +10 min (same beat)
     })
     const m3 = sampleMessage({
       seq: 3,
@@ -350,14 +365,14 @@ describe('shared/protocol', () => {
       authorProvider: 'human',
       authorActorId: 'alice',
       authorHandle: 'alice',
-      body: 'Yes, drop it.',
-      createdAt: 3000,
+      body: 'Follow-up 2 hours later.',
+      createdAt: t0 + 2 * 60 * 60 * 1000, // +2h (new beat!)
     })
     const beats = groupMessagesIntoBeats([m1, m2, m3])
     assert.equal(beats.length, 2)
     assert.equal(beats[0]?.messages.length, 2)
-    assert.equal(beats[0]?.questionCount, 2)
-    assert.equal(beats[0]?.highlights[1]?.gist, 'Agreed with PKCE, 1 question')
+    assert.equal(beats[0]?.leadGist, 'Asked about PKCE')
+    assert.equal(beats[0]?.lastGist, 'Agreed with PKCE')
     assert.equal(beats[1]?.anchorMessageId, 'b3')
   })
 })

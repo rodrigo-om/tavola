@@ -1,5 +1,12 @@
-import { useMemo } from 'react'
-import { analyzeBody, groupMessagesIntoBeats, resolveGist, resolveTldr } from '../../shared/zoom.ts'
+import { Fragment, useMemo } from 'react'
+import {
+  analyzeBody,
+  groupMessagesIntoBeats,
+  localDayKey,
+  mentionsViewer,
+  resolveGist,
+  resolveTldr,
+} from '../../shared/zoom.ts'
 import type { ThreadGroup } from '../../shared/threads.ts'
 import type { Actor, Message, ThreadMeta, ZoomLevel } from '../../shared/types.ts'
 import type { Locale, Messages } from './i18n.ts'
@@ -9,6 +16,7 @@ import { ProviderIcon } from './ProviderIcon.tsx'
 type SemanticFeedProps = {
   zoomLevel: Exclude<ZoomLevel, 4>
   activeThreadId: string | null
+  viewerId: string
   visibleMessages: readonly Message[]
   groupedThreads: readonly ThreadGroup[]
   threadMetaById: ReadonlyMap<string, ThreadMeta>
@@ -26,12 +34,26 @@ type SemanticFeedProps = {
 const formatShortTime = (ts: number, locale: Locale) =>
   new Date(ts).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
 
+const formatDayHeading = (ts: number, locale: Locale, t: Messages): string => {
+  const key = localDayKey(ts)
+  const now = Date.now()
+  if (key === localDayKey(now)) return t.zoomToday
+  if (key === localDayKey(now - 86_400_000)) return t.zoomYesterday
+  const d = new Date(ts)
+  const sameYear = d.getFullYear() === new Date(now).getFullYear()
+  return d.toLocaleDateString(
+    locale,
+    sameYear ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' },
+  )
+}
+
 const hasExtraDetail = (msg: Message, tldr: string, codeBlockCount: number): boolean =>
   codeBlockCount > 0 || msg.body.trim().length > tldr.length + 28 || msg.body.includes('\n\n')
 
 export const SemanticFeed = ({
   zoomLevel,
   activeThreadId,
+  viewerId,
   visibleMessages,
   groupedThreads,
   threadMetaById,
@@ -50,44 +72,242 @@ export const SemanticFeed = ({
     [activeThreadId, zoomLevel, visibleMessages],
   )
 
-  // Level 1 in channel view: interleave actual threads and beats of consecutive standalone messages.
-  const channelMapItems = useMemo(() => {
+  // Level 1 in channel view: interleave threads and time-grouped (>1h / day) standalone beats.
+  type MapEntry =
+    | { kind: 'thread'; dayKey: string; ts: number; group: ThreadGroup; meta: ThreadMeta | undefined }
+    | { kind: 'beat'; dayKey: string; ts: number; beat: ReturnType<typeof groupMessagesIntoBeats>[number] }
+
+  const channelMapEntries = useMemo<MapEntry[]>(() => {
     if (activeThreadId || zoomLevel !== 1) return []
-    const items: (
-      | { kind: 'thread'; group: ThreadGroup; meta: ThreadMeta | undefined }
-      | { kind: 'beats'; beats: ReturnType<typeof groupMessagesIntoBeats> }
-    )[] = []
+    const entries: MapEntry[] = []
     let standaloneBuf: Message[] = []
     const flushStandalone = () => {
       if (standaloneBuf.length === 0) return
-      items.push({ kind: 'beats', beats: groupMessagesIntoBeats(standaloneBuf) })
+      for (const beat of groupMessagesIntoBeats(standaloneBuf)) {
+        entries.push({ kind: 'beat', dayKey: beat.dayKey, ts: beat.startedAt, beat })
+      }
       standaloneBuf = []
     }
     for (const group of groupedThreads) {
       const meta = threadMetaById.get(group.root.id)
       if (group.replies.length > 0 || meta) {
         flushStandalone()
-        items.push({ kind: 'thread', group, meta })
+        const last = group.replies[group.replies.length - 1] ?? group.root
+        entries.push({
+          kind: 'thread',
+          dayKey: localDayKey(last.createdAt),
+          ts: last.createdAt,
+          group,
+          meta,
+        })
       } else {
         standaloneBuf.push(group.root)
       }
     }
     flushStandalone()
-    return items
+    return entries
   }, [activeThreadId, zoomLevel, groupedThreads, threadMetaById])
 
-  // ── LEVEL 1: MAP / TOPICS ──────────────────────────────────────────────────
+  // ── LEVEL 1: MAP B (Day Separators + Opening -> Summary/Latest) ────────────
   if (zoomLevel === 1) {
     if (activeThreadId) {
+      let lastDay = ''
       return (
         <div className="zoom-stage zoom-level-1">
           {threadBeats.map((beat) => {
+            const showDay = beat.dayKey !== lastDay
+            lastDay = beat.dayKey
             const ids = beat.messages.map((m) => m.id).join(',')
-            const isHumanLead = beat.leadMessage.authorKind === 'human'
+            const youCount = beat.messages.filter((m) => mentionsViewer(m, viewerId)).length
+            const paused = beat.lastMessage.loopSuppressed
+            const hasOutcome = beat.messages.length > 1
+
             return (
+              <Fragment key={beat.id}>
+                {showDay && (
+                  <div className="zoom-day-sep">{formatDayHeading(beat.startedAt, locale, t)}</div>
+                )}
+                <section
+                  className="zoom-map-card"
+                  data-zoom-anchor={beat.anchorMessageId}
+                  data-zoom-ids={ids}
+                >
+                  <div
+                    className="zoom-map-head"
+                    onClick={() => onZoomToMessage(beat.anchorMessageId)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        onZoomToMessage(beat.anchorMessageId)
+                      }
+                    }}
+                  >
+                    <div className="zoom-map-head-left">
+                      <ProviderIcon
+                        provider={beat.leadMessage.authorProvider}
+                        size={14}
+                        label={t.providerLabels[beat.leadMessage.authorProvider]}
+                      />
+                      <strong className="zoom-map-title">{beat.leadGist}</strong>
+                    </div>
+                    <div className="zoom-map-meta">
+                      {paused && <span className="msg-flag warn">{t.awaitingHuman}</span>}
+                      {youCount > 0 && (
+                        <span className="zoom-you-badge">{t.zoomYouCount(youCount)}</span>
+                      )}
+                      <span className="zoom-map-providers">
+                        {beat.participants.slice(0, 4).map((p) => (
+                          <ProviderIcon
+                            key={`${p.provider}:${p.handle}`}
+                            provider={p.provider}
+                            size={12}
+                            label={t.providerLabels[p.provider]}
+                          />
+                        ))}
+                      </span>
+                      <span className="zoom-map-count">{t.zoomMsgsCount(beat.messages.length)}</span>
+                      <span className="zoom-map-time">{formatShortTime(beat.endedAt, locale)}</span>
+                    </div>
+                  </div>
+                  {hasOutcome && (
+                    <button
+                      type="button"
+                      className="zoom-map-outcome"
+                      data-zoom-anchor={beat.lastMessage.id}
+                      onClick={() => onZoomToMessage(beat.lastMessage.id)}
+                    >
+                      <span className="zoom-map-outcome-label">{t.zoomLatestLabel}</span>
+                      <ProviderIcon
+                        provider={beat.lastMessage.authorProvider}
+                        size={12}
+                        label={t.providerLabels[beat.lastMessage.authorProvider]}
+                      />
+                      <span className="zoom-map-outcome-author">@{beat.lastMessage.authorHandle}:</span>
+                      <span className="zoom-map-outcome-text">{beat.lastGist}</span>
+                    </button>
+                  )}
+                </section>
+              </Fragment>
+            )
+          })}
+        </div>
+      )
+    }
+
+    let lastDay = ''
+    return (
+      <div className="zoom-stage zoom-level-1">
+        {channelMapEntries.map((entry) => {
+          const showDay = entry.dayKey !== lastDay
+          lastDay = entry.dayKey
+
+          if (entry.kind === 'thread') {
+            const { group, meta } = entry
+            const allMsgs = [group.root, ...group.replies]
+            const ids = allMsgs.map((m) => m.id).join(',')
+            const title = meta?.title || resolveGist(group.root.body, group.root.gist, group.root.tldr)
+            const seen = new Set<string>()
+            const providers: Message['authorProvider'][] = []
+            let youCount = 0
+            for (const m of allMsgs) {
+              if (!seen.has(m.authorProvider)) {
+                seen.add(m.authorProvider)
+                providers.push(m.authorProvider)
+              }
+              if (mentionsViewer(m, viewerId)) youCount += 1
+            }
+            const lastMsg = allMsgs[allMsgs.length - 1]!
+            const paused = lastMsg.loopSuppressed
+
+            return (
+              <Fragment key={group.root.id}>
+                {showDay && <div className="zoom-day-sep">{formatDayHeading(entry.ts, locale, t)}</div>}
+                <section
+                  className={`zoom-map-card is-thread ${meta?.status === 'resolved' ? 'is-resolved' : ''}`}
+                  data-zoom-anchor={group.root.id}
+                  data-zoom-ids={ids}
+                >
+                  <div
+                    className="zoom-map-head"
+                    onClick={() => onOpenThread(group.root.id)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        onOpenThread(group.root.id)
+                      }
+                    }}
+                  >
+                    <div className="zoom-map-head-left">
+                      <span className="zoom-thread-tag">{t.zoomThreadTag}</span>
+                      <strong className="zoom-map-title">{title}</strong>
+                      {meta?.status === 'resolved' && (
+                        <span className="msg-flag resolved">{t.threadResolved}</span>
+                      )}
+                    </div>
+                    <div className="zoom-map-meta">
+                      {paused && <span className="msg-flag warn">{t.awaitingHuman}</span>}
+                      {youCount > 0 && (
+                        <span className="zoom-you-badge">{t.zoomYouCount(youCount)}</span>
+                      )}
+                      <span className="zoom-map-providers">
+                        {providers.slice(0, 4).map((p) => (
+                          <ProviderIcon key={p} provider={p} size={12} label={t.providerLabels[p]} />
+                        ))}
+                      </span>
+                      <span className="zoom-map-count">{t.zoomMsgsCount(allMsgs.length)}</span>
+                      <span className="zoom-map-time">{formatShortTime(lastMsg.createdAt, locale)}</span>
+                    </div>
+                  </div>
+                  {meta?.summary ? (
+                    <button
+                      type="button"
+                      className="zoom-map-outcome"
+                      onClick={() => onOpenThread(group.root.id)}
+                    >
+                      <span className="zoom-map-outcome-label">{t.zoomSummaryLabel}</span>
+                      <span className="zoom-map-outcome-text">
+                        {resolveTldr(meta.summary, undefined, 240)}
+                      </span>
+                    </button>
+                  ) : allMsgs.length > 1 ? (
+                    <button
+                      type="button"
+                      className="zoom-map-outcome"
+                      data-zoom-anchor={lastMsg.id}
+                      onClick={() => onZoomToMessage(lastMsg.id, group.root.id)}
+                    >
+                      <span className="zoom-map-outcome-label">{t.zoomLatestLabel}</span>
+                      <ProviderIcon
+                        provider={lastMsg.authorProvider}
+                        size={12}
+                        label={t.providerLabels[lastMsg.authorProvider]}
+                      />
+                      <span className="zoom-map-outcome-author">@{lastMsg.authorHandle}:</span>
+                      <span className="zoom-map-outcome-text">
+                        {resolveGist(lastMsg.body, lastMsg.gist, lastMsg.tldr)}
+                      </span>
+                    </button>
+                  ) : null}
+                </section>
+              </Fragment>
+            )
+          }
+
+          const { beat } = entry
+          const ids = beat.messages.map((m) => m.id).join(',')
+          const youCount = beat.messages.filter((m) => mentionsViewer(m, viewerId)).length
+          const paused = beat.lastMessage.loopSuppressed
+          const hasOutcome = beat.messages.length > 1
+
+          return (
+            <Fragment key={beat.id}>
+              {showDay && <div className="zoom-day-sep">{formatDayHeading(entry.ts, locale, t)}</div>}
               <section
-                key={beat.id}
-                className={`zoom-map-card ${isHumanLead ? 'has-human-lead' : ''}`}
+                className="zoom-map-card"
                 data-zoom-anchor={beat.anchorMessageId}
                 data-zoom-ids={ids}
               >
@@ -104,237 +324,63 @@ export const SemanticFeed = ({
                   }}
                 >
                   <div className="zoom-map-head-left">
+                    <ProviderIcon
+                      provider={beat.leadMessage.authorProvider}
+                      size={14}
+                      label={t.providerLabels[beat.leadMessage.authorProvider]}
+                    />
+                    <strong className="zoom-map-title">{beat.leadGist}</strong>
+                  </div>
+                  <div className="zoom-map-meta">
+                    {paused && <span className="msg-flag warn">{t.awaitingHuman}</span>}
+                    {youCount > 0 && (
+                      <span className="zoom-you-badge">{t.zoomYouCount(youCount)}</span>
+                    )}
                     <span className="zoom-map-providers">
                       {beat.participants.slice(0, 4).map((p) => (
                         <ProviderIcon
                           key={`${p.provider}:${p.handle}`}
                           provider={p.provider}
-                          size={13}
+                          size={12}
                           label={t.providerLabels[p.provider]}
                         />
                       ))}
                     </span>
-                    <strong className="zoom-map-title">
-                      @{beat.leadMessage.authorHandle}: {beat.highlights[0]?.gist}
-                    </strong>
-                  </div>
-                  <div className="zoom-map-meta">
-                    {beat.questionCount > 0 && (
-                      <span className="zoom-pill-question" title={t.zoomQuestionsCount(beat.questionCount)}>
-                        ? {beat.questionCount}
-                      </span>
-                    )}
                     <span className="zoom-map-count">{t.zoomMsgsCount(beat.messages.length)}</span>
                     <span className="zoom-map-time">{formatShortTime(beat.endedAt, locale)}</span>
                   </div>
                 </div>
-                {beat.highlights.length > 1 && (
-                  <div className="zoom-map-rows">
-                    {beat.highlights.slice(1).map((h) => (
-                      <button
-                        key={h.messageId}
-                        type="button"
-                        className="zoom-map-row"
-                        data-zoom-anchor={h.messageId}
-                        onClick={() => onZoomToMessage(h.messageId)}
-                      >
-                        <ProviderIcon
-                          provider={h.authorProvider}
-                          size={12}
-                          label={t.providerLabels[h.authorProvider]}
-                        />
-                        <span className="zoom-map-row-author">@{h.authorHandle}</span>
-                        <span className="zoom-map-row-gist">{h.gist}</span>
-                        {h.hasQuestion && <span className="zoom-q-dot">?</span>}
-                      </button>
-                    ))}
-                  </div>
+                {hasOutcome && (
+                  <button
+                    type="button"
+                    className="zoom-map-outcome"
+                    data-zoom-anchor={beat.lastMessage.id}
+                    onClick={() => onZoomToMessage(beat.lastMessage.id)}
+                  >
+                    <span className="zoom-map-outcome-label">{t.zoomLatestLabel}</span>
+                    <ProviderIcon
+                      provider={beat.lastMessage.authorProvider}
+                      size={12}
+                      label={t.providerLabels[beat.lastMessage.authorProvider]}
+                    />
+                    <span className="zoom-map-outcome-author">@{beat.lastMessage.authorHandle}:</span>
+                    <span className="zoom-map-outcome-text">{beat.lastGist}</span>
+                  </button>
                 )}
               </section>
-            )
-          })}
-        </div>
-      )
-    }
-
-    return (
-      <div className="zoom-stage zoom-level-1">
-        {channelMapItems.map((item, idx) => {
-          if (item.kind === 'thread') {
-            const { group, meta } = item
-            const allMsgs = [group.root, ...group.replies]
-            const ids = allMsgs.map((m) => m.id).join(',')
-            const title = meta?.title || resolveGist(group.root.body, group.root.gist, group.root.tldr)
-            const seen = new Set<string>()
-            const providers: Message['authorProvider'][] = []
-            let questionCount = 0
-            for (const m of allMsgs) {
-              if (!seen.has(m.authorProvider)) {
-                seen.add(m.authorProvider)
-                providers.push(m.authorProvider)
-              }
-              if (analyzeBody(m.body).hasQuestion || m.tldr.includes('?')) questionCount += 1
-            }
-            const keyReplies = group.replies.slice(-3)
-            const lastMsg = allMsgs[allMsgs.length - 1]!
-
-            return (
-              <section
-                key={group.root.id}
-                className={`zoom-map-card is-thread ${meta?.status === 'resolved' ? 'is-resolved' : ''}`}
-                data-zoom-anchor={group.root.id}
-                data-zoom-ids={ids}
-              >
-                <div
-                  className="zoom-map-head"
-                  onClick={() => onOpenThread(group.root.id)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      onOpenThread(group.root.id)
-                    }
-                  }}
-                >
-                  <div className="zoom-map-head-left">
-                    <span className="zoom-map-providers">
-                      {providers.slice(0, 4).map((p) => (
-                        <ProviderIcon key={p} provider={p} size={13} label={t.providerLabels[p]} />
-                      ))}
-                    </span>
-                    <strong className="zoom-map-title">{title}</strong>
-                    {meta?.status && (
-                      <span className={`msg-flag ${meta.status === 'resolved' ? 'resolved' : ''}`}>
-                        {meta.status === 'resolved' ? t.threadResolved : t.threadOpen}
-                      </span>
-                    )}
-                  </div>
-                  <div className="zoom-map-meta">
-                    {questionCount > 0 && (
-                      <span className="zoom-pill-question" title={t.zoomQuestionsCount(questionCount)}>
-                        ? {questionCount}
-                      </span>
-                    )}
-                    <span className="zoom-map-count">{t.zoomMsgsCount(allMsgs.length)}</span>
-                    <span className="zoom-map-time">{formatShortTime(lastMsg.createdAt, locale)}</span>
-                  </div>
-                </div>
-                {meta?.summary ? (
-                  <div
-                    className="zoom-map-summary"
-                    onClick={() => onOpenThread(group.root.id)}
-                  >
-                    {resolveTldr(meta.summary, undefined, 220)}
-                  </div>
-                ) : null}
-                {keyReplies.length > 0 && (
-                  <div className="zoom-map-rows">
-                    {keyReplies.map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        className="zoom-map-row"
-                        data-zoom-anchor={m.id}
-                        onClick={() => onZoomToMessage(m.id, group.root.id)}
-                      >
-                        <ProviderIcon
-                          provider={m.authorProvider}
-                          size={12}
-                          label={t.providerLabels[m.authorProvider]}
-                        />
-                        <span className="zoom-map-row-author">@{m.authorHandle}</span>
-                        <span className="zoom-map-row-gist">{resolveGist(m.body, m.gist, m.tldr)}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </section>
-            )
-          }
-
-          return (
-            <div key={`beats-${idx}`} className="zoom-map-beats-group">
-              {item.beats.map((beat) => {
-                const ids = beat.messages.map((m) => m.id).join(',')
-                return (
-                  <section
-                    key={beat.id}
-                    className="zoom-map-card"
-                    data-zoom-anchor={beat.anchorMessageId}
-                    data-zoom-ids={ids}
-                  >
-                    <div
-                      className="zoom-map-head"
-                      onClick={() => onZoomToMessage(beat.anchorMessageId)}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          onZoomToMessage(beat.anchorMessageId)
-                        }
-                      }}
-                    >
-                      <div className="zoom-map-head-left">
-                        <span className="zoom-map-providers">
-                          {beat.participants.slice(0, 4).map((p) => (
-                            <ProviderIcon
-                              key={`${p.provider}:${p.handle}`}
-                              provider={p.provider}
-                              size={13}
-                              label={t.providerLabels[p.provider]}
-                            />
-                          ))}
-                        </span>
-                        <strong className="zoom-map-title">{beat.highlights[0]?.gist}</strong>
-                      </div>
-                      <div className="zoom-map-meta">
-                        {beat.questionCount > 0 && (
-                          <span className="zoom-pill-question">? {beat.questionCount}</span>
-                        )}
-                        <span className="zoom-map-count">{t.zoomMsgsCount(beat.messages.length)}</span>
-                        <span className="zoom-map-time">{formatShortTime(beat.endedAt, locale)}</span>
-                      </div>
-                    </div>
-                    {beat.highlights.length > 1 && (
-                      <div className="zoom-map-rows">
-                        {beat.highlights.slice(1).map((h) => (
-                          <button
-                            key={h.messageId}
-                            type="button"
-                            className="zoom-map-row"
-                            data-zoom-anchor={h.messageId}
-                            onClick={() => onZoomToMessage(h.messageId)}
-                          >
-                            <ProviderIcon
-                              provider={h.authorProvider}
-                              size={12}
-                              label={t.providerLabels[h.authorProvider]}
-                            />
-                            <span className="zoom-map-row-author">@{h.authorHandle}</span>
-                            <span className="zoom-map-row-gist">{h.gist}</span>
-                            {h.hasQuestion && <span className="zoom-q-dot">?</span>}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </section>
-                )
-              })}
-            </div>
+            </Fragment>
           )
         })}
       </div>
     )
   }
 
-  // ── LEVEL 2: SCAN / ULTRA-SHORT GIST PILLS ─────────────────────────────────
+  // ── LEVEL 2: SCAN C (Centered Condensed Chat Bubbles) ──────────────────────
   const renderScanRow = (msg: Message, threadRootId?: string) => {
     const gist = resolveGist(msg.body, msg.gist, msg.tldr)
     const stats = analyzeBody(msg.body)
-    const hasQ = stats.hasQuestion || msg.tldr.includes('?')
     const isHuman = msg.authorKind === 'human'
+    const isYouMentioned = mentionsViewer(msg, viewerId)
     const isExpanded = expandedInlineIds.has(msg.id)
     const isHighlighted = highlightedMessageId === msg.id
 
@@ -344,40 +390,50 @@ export const SemanticFeed = ({
         className={`zoom-scan-item ${isHuman ? 'is-human' : ''} ${isHighlighted ? 'zoom-target-flash' : ''}`}
         data-zoom-anchor={msg.id}
       >
-        <div className="zoom-scan-pill-wrap">
+        <div className="zoom-scan-row">
           <button
             type="button"
-            className={`zoom-scan-pill ${isHuman ? 'is-human' : ''}`}
+            className={`zoom-scan-bubble ${isHuman ? 'is-human' : ''}`}
             onClick={() => onZoomToMessage(msg.id, threadRootId)}
-            title={t.zoomJumpHere}
+            title={`${t.zoomJumpHere} · #${msg.seq} · ${formatShortTime(msg.createdAt, locale)}`}
           >
-            <ProviderIcon
-              provider={msg.authorProvider}
-              size={13}
-              label={t.providerLabels[msg.authorProvider]}
-            />
-            <span className="zoom-scan-handle">@{msg.authorHandle}</span>
+            {!isHuman && (
+              <>
+                <ProviderIcon
+                  provider={msg.authorProvider}
+                  size={13}
+                  label={t.providerLabels[msg.authorProvider]}
+                />
+                <span className="zoom-scan-handle">{msg.authorHandle}</span>
+              </>
+            )}
             <span className="zoom-scan-gist">{gist}</span>
-            {hasQ && <span className="zoom-q-dot" title={t.zoomQuestionBadge}>?</span>}
+          </button>
+
+          <span className="zoom-scan-side">
+            {isYouMentioned && <span className="zoom-you-badge">{t.zoomYouBadge}</span>}
+            {msg.loopSuppressed && <span className="msg-flag warn">{t.awaitingHuman}</span>}
             {stats.codeBlockCount > 0 && (
               <span className="zoom-mini-badge">{t.zoomCodeBlocks(stats.codeBlockCount)}</span>
             )}
-            <span className="zoom-scan-time">
-              #{msg.seq} · {formatShortTime(msg.createdAt, locale)}
-            </span>
-          </button>
-          <button
-            type="button"
-            className="btn ghost zoom-peek-btn"
-            onClick={() => onToggleInlineExpand(msg.id)}
-            aria-label={isExpanded ? t.zoomCollapseInline : t.zoomExpandInline}
-            title={isExpanded ? t.zoomCollapseInline : t.zoomExpandInline}
-          >
-            {isExpanded ? '▴' : '▾'}
-          </button>
+            <button
+              type="button"
+              className="btn ghost zoom-peek-btn"
+              onClick={() => onToggleInlineExpand(msg.id)}
+              aria-label={isExpanded ? t.zoomCollapseInline : t.zoomExpandInline}
+              title={isExpanded ? t.zoomCollapseInline : t.zoomExpandInline}
+            >
+              {isExpanded ? '▴' : '▾'}
+            </button>
+          </span>
         </div>
+
         {isExpanded && (
           <div className="zoom-inline-expanded">
+            <div className="zoom-inline-meta">
+              <span>@{msg.authorHandle}</span>
+              <span>#{msg.seq} · {formatShortTime(msg.createdAt, locale)}</span>
+            </div>
             <div
               className="message-body"
               dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.body) }}
@@ -390,41 +446,75 @@ export const SemanticFeed = ({
 
   if (zoomLevel === 2) {
     if (activeThreadId) {
+      let lastDay = ''
       return (
         <div className="zoom-stage zoom-level-2">
-          {visibleMessages.map((msg) => renderScanRow(msg))}
+          <div className="zoom-scan-column">
+            {visibleMessages.map((msg) => {
+              const dk = localDayKey(msg.createdAt)
+              const showDay = dk !== lastDay
+              lastDay = dk
+              return (
+                <Fragment key={msg.id}>
+                  {showDay && (
+                    <div className="zoom-day-sep">{formatDayHeading(msg.createdAt, locale, t)}</div>
+                  )}
+                  {renderScanRow(msg)}
+                </Fragment>
+              )
+            })}
+          </div>
         </div>
       )
     }
 
+    let lastDay = ''
     return (
       <div className="zoom-stage zoom-level-2">
-        {groupedThreads.map(({ root, replies }) => {
-          const meta = threadMetaById.get(root.id)
-          if (replies.length === 0 && !meta) {
-            return renderScanRow(root)
-          }
-          const last = replies[replies.length - 1] ?? root
-          const heading = meta?.title || resolveGist(root.body, root.gist, root.tldr)
-          return (
-            <section key={root.id} className="zoom-scan-section">
-              <div className="zoom-scan-section-head">
-                <button
-                  type="button"
-                  className="zoom-scan-section-title"
-                  onClick={() => onOpenThread(root.id)}
-                >
-                  {heading}
-                </button>
-                <span className="zoom-scan-section-time">
-                  {t.zoomMsgsCount(replies.length + 1)} · {formatShortTime(last.createdAt, locale)}
-                </span>
-              </div>
-              {renderScanRow(root, root.id)}
-              {replies.map((reply) => renderScanRow(reply, root.id))}
-            </section>
-          )
-        })}
+        <div className="zoom-scan-column">
+          {groupedThreads.map(({ root, replies }) => {
+            const meta = threadMetaById.get(root.id)
+            const last = replies[replies.length - 1] ?? root
+            const dk = localDayKey(last.createdAt)
+            const showDay = dk !== lastDay
+            lastDay = dk
+
+            if (replies.length === 0 && !meta) {
+              return (
+                <Fragment key={root.id}>
+                  {showDay && (
+                    <div className="zoom-day-sep">{formatDayHeading(root.createdAt, locale, t)}</div>
+                  )}
+                  {renderScanRow(root)}
+                </Fragment>
+              )
+            }
+            const heading = meta?.title || resolveGist(root.body, root.gist, root.tldr)
+            return (
+              <Fragment key={root.id}>
+                {showDay && (
+                  <div className="zoom-day-sep">{formatDayHeading(last.createdAt, locale, t)}</div>
+                )}
+                <section className="zoom-scan-section">
+                  <div className="zoom-scan-section-head">
+                    <button
+                      type="button"
+                      className="zoom-scan-section-title"
+                      onClick={() => onOpenThread(root.id)}
+                    >
+                      {heading}
+                    </button>
+                    <span className="zoom-scan-section-time">
+                      {t.zoomMsgsCount(replies.length + 1)} · {formatShortTime(last.createdAt, locale)}
+                    </span>
+                  </div>
+                  {renderScanRow(root, root.id)}
+                  {replies.map((reply) => renderScanRow(reply, root.id))}
+                </section>
+              </Fragment>
+            )
+          })}
+        </div>
       </div>
     )
   }
@@ -433,7 +523,7 @@ export const SemanticFeed = ({
   const renderTldrCard = (msg: Message, threadRootId?: string, isReply = false) => {
     const tldr = resolveTldr(msg.body, msg.tldr)
     const stats = analyzeBody(msg.body)
-    const hasQ = stats.hasQuestion || tldr.includes('?')
+    const isYouMentioned = mentionsViewer(msg, viewerId)
     const expandable = hasExtraDetail(msg, tldr, stats.codeBlockCount)
     const isExpanded = expandedInlineIds.has(msg.id)
     const authorActor = actorById.get(msg.authorActorId)
@@ -462,7 +552,7 @@ export const SemanticFeed = ({
             <span className="message-time">
               #{msg.seq} · {formatShortTime(msg.createdAt, locale)}
             </span>
-            {hasQ && <span className="zoom-pill-question">{t.zoomQuestionBadge}</span>}
+            {isYouMentioned && <span className="zoom-you-badge">{t.zoomYouBadge}</span>}
             {msg.loopSuppressed && <span className="msg-flag warn">{t.awaitingHuman}</span>}
             {!msg.notify && <span className="msg-flag">{t.silent}</span>}
           </div>

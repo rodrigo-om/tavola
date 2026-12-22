@@ -1734,6 +1734,7 @@ export const App = () => {
             <SemanticFeed
               zoomLevel={zoomLevel as 1 | 2 | 3}
               activeThreadId={activeThreadId}
+              viewerId={normalizedMe}
               visibleMessages={visibleMessages}
               groupedThreads={threadGroups}
               threadMetaById={threadById}
