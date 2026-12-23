@@ -121,7 +121,7 @@ export const createStore = (me: string) => {
           break
         case 'actor.disconnected': {
           const a = actors.get(event.actorId)
-          if (a) actors.set(a.id, { ...a, presence: 'idle', listeningOn: [] })
+          if (a) actors.set(a.id, { ...a, presence: 'idle', listeningOn: [], activity: null })
           break
         }
         case 'settings.updated':

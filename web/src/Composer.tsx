@@ -155,6 +155,12 @@ export const Composer = ({
                 {item.presence === 'listening' && (
                   <span className="presence-dot listening" title={t.listening} />
                 )}
+                {item.presence === 'working' && (
+                  <span className="presence-dot working" title={t.working} />
+                )}
+                {item.presence === 'waking' && (
+                  <span className="presence-dot waking" title={t.waking} />
+                )}
                 {item.presence === 'dropped' && (
                   <span className="presence-dot dropped" title={t.droppedTitle} />
                 )}

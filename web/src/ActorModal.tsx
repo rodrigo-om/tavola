@@ -1,7 +1,15 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { Actor } from '../../shared/types.ts'
 import type { Messages } from './i18n.ts'
 import { ProviderIcon } from './ProviderIcon.tsx'
+
+const formatElapsed = (startedAt: number, nowMs: number): string => {
+  const sec = Math.max(0, Math.floor((nowMs - startedAt) / 1000))
+  if (sec < 60) return `${sec}s`
+  const min = Math.floor(sec / 60)
+  const rem = sec % 60
+  return rem > 0 ? `${min}m ${rem}s` : `${min}m`
+}
 
 type ActorModalProps = {
   actor: Actor
@@ -28,14 +36,22 @@ export const ActorModal = ({
 }: ActorModalProps) => {
   const [copied, setCopied] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [nowMs, setNowMs] = useState(() => Date.now())
   const threadMembership = activeThreadId
     ? actor.threads.find((m) => m.threadId === activeThreadId)
     : undefined
   const channelMembership = actor.channels.find((m) => m.channelId === activeChannelId)
   const displayHandle = threadMembership?.handle ?? channelMembership?.handle ?? actor.handle
-  const canDisconnect = actor.kind === 'agent' && actor.presence === 'listening'
+  const canDisconnect = actor.kind === 'agent' && (actor.presence === 'listening' || actor.listeningOn.length > 0)
   const canRemoveFromChannel = actor.kind === 'agent' && channelMembership !== undefined
   const canRemoveFromThread = actor.kind === 'agent' && threadMembership !== undefined
+
+  useEffect(() => {
+    if (!actor.activity) return undefined
+    setNowMs(Date.now())
+    const id = setInterval(() => setNowMs(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [actor.activity?.startedAt])
 
   const handleDisconnect = async (opts: { leaveChannel: boolean; leaveThread: boolean }) => {
     setBusy(true)
@@ -76,10 +92,38 @@ export const ActorModal = ({
 
           <div className="meta-row">
             <span className="meta-label">{t.actorStatus}</span>
-            <span className={`meta-value ${actor.presence === 'dropped' ? 'status-dropped' : ''}`}>
+            <span
+              className={`meta-value ${
+                actor.presence === 'dropped'
+                  ? 'status-dropped'
+                  : actor.presence === 'working'
+                    ? 'status-working'
+                    : actor.presence === 'waking'
+                      ? 'status-waking'
+                      : ''
+              }`}
+            >
               {t.presenceLabel(actor.presence, actor.watchMode, actor.webhook?.host)}
             </span>
           </div>
+
+          {actor.activity && (
+            <div className="meta-row">
+              <span className="meta-label">{t.actorActivityElapsed}</span>
+              <span className="meta-value">
+                {formatElapsed(actor.activity.startedAt, nowMs)}
+                {actor.activity.channelId ? ` · #${actor.activity.channelId}` : ''}
+                {actor.activity.threadId ? `/${actor.activity.threadId.slice(0, 8)}` : ''}
+              </span>
+            </div>
+          )}
+
+          {actor.activity?.detail && (
+            <div className="meta-row">
+              <span className="meta-label">{t.actorActivityDetail}</span>
+              <span className="meta-value">{actor.activity.detail}</span>
+            </div>
+          )}
 
           <div className="meta-row">
             <span className="meta-label">{t.actorHarness}</span>

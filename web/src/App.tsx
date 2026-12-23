@@ -955,12 +955,76 @@ export const App = () => {
       return threadActors.filter(
         (a) =>
           a.kind === 'agent' &&
-          a.presence === 'listening' &&
+          (a.presence === 'listening' || a.listeningOn.length > 0) &&
           a.listeningOn.includes(`thread:${activeThreadId}`),
       )
     }
-    return visibleRoster.filter((a) => a.kind === 'agent' && a.presence === 'listening')
+    return visibleRoster.filter(
+      (a) => a.kind === 'agent' && (a.presence === 'listening' || a.listeningOn.length > 0),
+    )
   }, [visibleRoster, rosterScope, activeThreadId, threadActors])
+
+  const anyActorBusy = useMemo(
+    () => actors.some((a) => a.activity !== null && (a.presence === 'working' || a.presence === 'waking')),
+    [actors],
+  )
+  const [activityNow, setActivityNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!anyActorBusy) return undefined
+    setActivityNow(Date.now())
+    const id = setInterval(() => setActivityNow(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [anyActorBusy])
+
+  const channelActivityMap = useMemo(() => {
+    const map = new Map<string, 'working' | 'waking'>()
+    for (const a of actors) {
+      if (!a.activity || (a.presence !== 'working' && a.presence !== 'waking')) continue
+      const chId = a.activity.channelId
+      if (!chId) continue
+      const prev = map.get(chId)
+      if (!prev || (prev === 'waking' && a.activity.state === 'working')) {
+        map.set(chId, a.activity.state)
+      }
+    }
+    return map
+  }, [actors])
+
+  const activeScopeActivities = useMemo(() => {
+    return actors
+      .filter((a) => {
+        if (!a.activity || (a.presence !== 'working' && a.presence !== 'waking')) return false
+        const act = a.activity
+        if (activeThreadId) {
+          if (act.threadId === activeThreadId) return true
+          if (!act.threadId && act.channelId === activeChannelId) {
+            return (
+              a.threads.some((m) => m.threadId === activeThreadId) ||
+              a.channels.some((m) => m.channelId === activeChannelId)
+            )
+          }
+          if (!act.channelId && !act.threadId) {
+            return a.threads.some((m) => m.threadId === activeThreadId)
+          }
+          return false
+        }
+        if (act.channelId === activeChannelId) return true
+        if (!act.channelId && !act.threadId) {
+          return a.channels.some((m) => m.channelId === activeChannelId)
+        }
+        return false
+      })
+      .sort((a, b) => (a.activity?.startedAt ?? 0) - (b.activity?.startedAt ?? 0))
+  }, [actors, activeChannelId, activeThreadId])
+
+  const formatElapsed = (startedAt: number): string => {
+    const sec = Math.max(0, Math.floor((activityNow - startedAt) / 1000))
+    if (sec < 60) return `${sec}s`
+    const min = Math.floor(sec / 60)
+    const rem = sec % 60
+    return rem > 0 ? `${min}m ${rem}s` : `${min}m`
+  }
+
   const inspectedActor = inspectedActorId ? actorById.get(inspectedActorId) ?? null : null
 
   const isReadOnlyDm =
@@ -1139,9 +1203,9 @@ export const App = () => {
   const handleAskSummarize = () => {
     if (!activeThreadId) return
     const candidate =
-      threadActors.find((a) => a.kind === 'agent' && a.presence === 'listening') ??
+      threadActors.find((a) => a.kind === 'agent' && (a.presence === 'listening' || a.listeningOn.length > 0)) ??
       threadActors.find((a) => a.kind === 'agent') ??
-      channelActors.find((a) => a.kind === 'agent' && a.presence === 'listening') ??
+      channelActors.find((a) => a.kind === 'agent' && (a.presence === 'listening' || a.listeningOn.length > 0)) ??
       channelActors.find((a) => a.kind === 'agent')
     if (!candidate) {
       openSummaryEditor()
@@ -1455,6 +1519,7 @@ export const App = () => {
 
           {publicChannels.map((ch) => {
             const u = channelUnread(ch)
+            const chActivity = channelActivityMap.get(ch.id)
             return (
               <button
                 key={ch.id}
@@ -1463,11 +1528,19 @@ export const App = () => {
                 onClick={() => selectChannel(ch.id)}
               >
                 <span className="nav-label"># {ch.name}</span>
-                {u.isUnread ? (
-                  <span className="unread-badge">{u.count > 0 ? `+${u.count}` : '●'}</span>
-                ) : (
-                  ch.messageCount > 0 && <span className="badge">{ch.messageCount}</span>
-                )}
+                <span className="nav-item-right">
+                  {chActivity && (
+                    <span
+                      className={`presence-dot ${chActivity}`}
+                      title={chActivity === 'working' ? t.working : t.waking}
+                    />
+                  )}
+                  {u.isUnread ? (
+                    <span className="unread-badge">{u.count > 0 ? `+${u.count}` : '●'}</span>
+                  ) : (
+                    ch.messageCount > 0 && <span className="badge">{ch.messageCount}</span>
+                  )}
+                </span>
               </button>
             )
           })}
@@ -1566,15 +1639,25 @@ export const App = () => {
                 activeThreadId !== null && actor.threads.some((m) => m.threadId === activeThreadId)
               const shownHandle =
                 rosterScope === 'channel' ? handleOfInActiveScope(actor) : actor.handle
+              const activitySub =
+                (actor.presence === 'working' || actor.presence === 'waking') && actor.activity
+                  ? actor.activity.detail ||
+                    `${actor.presence === 'working' ? t.working : t.waking} · ${formatElapsed(actor.activity.startedAt)}`
+                  : null
               const subline =
-                rosterScope === 'all'
+                activitySub ??
+                (rosterScope === 'all'
                   ? [
                       ...actor.channels.map((m) => `#${m.channelId}`),
                       ...actor.threads.map((m) => `#${m.channelId}/${m.threadId.slice(0, 8)}`),
                     ].join(' ')
                   : activeThreadId
                     ? `${isThreadMember ? t.inThisThreadSub : t.inChannelSub(activeChannelId)}${actor.sessionName ? ` · ${actor.sessionName}` : ''}`
-                    : actor.sessionName || actor.id
+                    : actor.sessionName || actor.id)
+              const rowTooltip =
+                actor.activity?.detail
+                  ? `${t.presenceLabel(actor.presence, actor.watchMode, actor.webhook?.host, actor.activity.detail)} · ${t.clickToInspect}`
+                  : t.clickToInspect
               return (
                 <button
                   key={actor.id}
@@ -1584,7 +1667,7 @@ export const App = () => {
                     setInspectedActorId(actor.id)
                     setMobileNavOpen(false)
                   }}
-                  title={t.clickToInspect}
+                  title={rowTooltip}
                 >
                   <div className="participant-left">
                     <span className={`presence-dot ${actor.presence}`} />
@@ -1595,12 +1678,26 @@ export const App = () => {
                     />
                     <div className="participant-text">
                       <span className="nav-label">@{shownHandle}</span>
-                      {subline && <span className="participant-sub">{subline}</span>}
+                      {subline && (
+                        <span
+                          className={`participant-sub ${activitySub ? `activity-sub ${actor.presence}` : ''}`}
+                        >
+                          {subline}
+                        </span>
+                      )}
                     </div>
                   </div>
                   {actor.presence === 'dropped' && (
                     <span className="dropped-pill" title={t.droppedTitle}>
                       {t.droppedBadge}
+                    </span>
+                  )}
+                  {(actor.presence === 'working' || actor.presence === 'waking') && actor.activity && (
+                    <span
+                      className={`activity-pill ${actor.presence}`}
+                      title={t.presenceLabel(actor.presence, actor.watchMode, actor.webhook?.host, actor.activity.detail)}
+                    >
+                      {formatElapsed(actor.activity.startedAt)}
                     </span>
                   )}
                 </button>
@@ -2376,6 +2473,56 @@ export const App = () => {
         />
 
         <div className="composer-wrap">
+          {activeScopeActivities.length > 0 && (
+            <div className="activity-bar" role="status" aria-live="polite">
+              {activeScopeActivities.map((actor) => {
+                const act = actor.activity!
+                const handle = handleOfInActiveScope(actor)
+                const isWorking = act.state === 'working'
+                const showThreadChip = !activeThreadId && act.threadId !== null
+                const threadTitle = showThreadChip
+                  ? threadById.get(act.threadId!)?.title || act.threadId!.slice(0, 8)
+                  : null
+                return (
+                  <div key={actor.id} className={`activity-row ${act.state}`}>
+                    <button
+                      type="button"
+                      className="activity-row-main"
+                      onClick={() => setInspectedActorId(actor.id)}
+                      title={t.clickToInspect}
+                    >
+                      <span className={`presence-dot ${act.state}`} />
+                      <ProviderIcon
+                        provider={actor.provider}
+                        size={13}
+                        label={t.providerLabels[actor.provider]}
+                      />
+                      <span className="activity-handle">@{handle}</span>
+                      <span className="activity-state">
+                        {isWorking ? t.workingStatus : t.wakingStatus}
+                      </span>
+                      <span className="activity-elapsed">({formatElapsed(act.startedAt)})</span>
+                      {act.detail && (
+                        <>
+                          <span className="activity-sep">·</span>
+                          <span className="activity-detail">{act.detail}</span>
+                        </>
+                      )}
+                    </button>
+                    {showThreadChip && act.threadId && (
+                      <button
+                        type="button"
+                        className="activity-thread-chip"
+                        onClick={() => setActiveThreadId(act.threadId)}
+                      >
+                        ↳ {threadTitle}
+                      </button>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
           {isReadOnlyDm ? (
             <div className="readonly-note">{t.dmReadOnly}</div>
           ) : (
@@ -2393,20 +2540,30 @@ export const App = () => {
                 </button>
                 {(() => {
                   const usedHandles = new Set<string>()
-                  const items: { id: string; token: string; listening: boolean }[] = []
+                  const items: { id: string; token: string; presence: Actor['presence']; hasWatch: boolean }[] = []
                   if (activeThreadId) {
                     for (const a of threadActors) {
                       if (a.id === normalizedMe) continue
                       const h = a.threads.find((m) => m.threadId === activeThreadId)?.handle ?? a.handle
                       usedHandles.add(h)
-                      items.push({ id: a.id, token: h, listening: a.presence === 'listening' })
+                      items.push({
+                        id: a.id,
+                        token: h,
+                        presence: a.presence,
+                        hasWatch: a.presence === 'listening' || a.listeningOn.length > 0,
+                      })
                     }
                   }
                   for (const a of channelActors) {
                     if (a.id === normalizedMe || items.some((x) => x.id === a.id)) continue
                     const h = handleOfInActiveChannel(a)
                     const token = activeThreadId && usedHandles.has(h) ? a.id : h
-                    items.push({ id: a.id, token, listening: a.presence === 'listening' })
+                    items.push({
+                      id: a.id,
+                      token,
+                      presence: a.presence,
+                      hasWatch: a.presence === 'listening' || a.listeningOn.length > 0,
+                    })
                   }
                   return items.map((item) => (
                     <button
@@ -2416,7 +2573,13 @@ export const App = () => {
                       onClick={() => insertMention(item.token)}
                     >
                       @{item.token}
-                      {item.listening ? ' ●' : ''}
+                      {item.presence === 'working' || item.presence === 'waking' ? (
+                        <span className={`chip-dot presence-dot ${item.presence}`} />
+                      ) : item.hasWatch ? (
+                        ' ●'
+                      ) : (
+                        ''
+                      )}
                     </button>
                   ))
                 })()}

@@ -100,6 +100,8 @@ export type TavolaOptions = {
   configPath?: string
   webhookRetryDelaysMs?: readonly number[]
   webhookTimeoutMs?: number
+  workingTtlMs?: number
+  wakingTtlMs?: number
 }
 
 export type Tavola = ReturnType<typeof createTavola>
@@ -115,7 +117,17 @@ export const createTavola = (options: TavolaOptions) => {
     maxAgentTurns: options.maxAgentTurns,
     configPath: options.configPath,
   })
-  const bus = createBus()
+  const bus = createBus({
+    now,
+    defaultWorkingTtlMs: options.workingTtlMs,
+    defaultWakingTtlMs: options.wakingTtlMs,
+    onActivityExpired: (actorId) => {
+      const updated = store.getActor(actorId)
+      if (updated) {
+        bus.publish({ type: 'actor.updated', actor: bus.withPresence(updated, now()) })
+      }
+    },
+  })
 
   const snapshot = () => ({
     channels: store.listChannels(),
@@ -702,12 +714,106 @@ export const createTavola = (options: TavolaOptions) => {
       return true
     }
 
+    if (method === 'POST' && path === '/actors/status') {
+      const parsed = await readJsonBody(req)
+      if (!parsed.ok) {
+        sendJson(res, parsed.status, parsed)
+        return true
+      }
+      const rawActorId = optionalString(parsed.data.actorId)
+      const actorId = rawActorId ? normalizeHandle(rawActorId) : null
+      if (!actorId) {
+        sendJson(res, 400, { ok: false, status: 400, error: '`actorId` is required.' })
+        return true
+      }
+      const existingActor = store.getActor(actorId)
+      if (!existingActor) {
+        sendJson(res, 404, { ok: false, status: 404, error: `Actor ${actorId} not found.` })
+        return true
+      }
+      const rawStatus = optionalString(parsed.data.status)?.trim().toLowerCase() ?? 'working'
+      if (rawStatus !== 'working' && rawStatus !== 'waking' && rawStatus !== 'idle' && rawStatus !== 'clear') {
+        sendJson(res, 400, {
+          ok: false,
+          status: 400,
+          code: 'invalid_status',
+          error: '`status` must be "working", "waking", "idle", or "clear".',
+        })
+        return true
+      }
+      const ts = now()
+      if (rawStatus === 'idle' || rawStatus === 'clear') {
+        bus.clearActivity(actorId)
+        store.touchActor(actorId)
+      } else {
+        const prev = bus.getActivity(actorId, ts)
+        const requestedThread = optionalString(parsed.data.threadId)?.trim() || undefined
+        const requestedChannel = optionalString(parsed.data.channel)?.trim() || undefined
+        let resolvedThreadId: string | null = requestedThread ?? prev?.threadId ?? null
+        let resolvedChannelId: string | null = requestedChannel ?? prev?.channelId ?? null
+        if (resolvedThreadId && !resolvedChannelId) {
+          const threadMeta = store.getThread(resolvedThreadId)
+          const memThread = existingActor.threads.find((t) => t.threadId === resolvedThreadId)
+          const threadSample = threadMeta || memThread ? null : store.readMessages({ threadId: resolvedThreadId, limit: 1 }).messages[0]
+          resolvedChannelId = threadMeta?.channelId ?? memThread?.channelId ?? threadSample?.channelId ?? null
+        }
+        if (!resolvedChannelId && !resolvedThreadId) {
+          if (existingActor.threads.length === 1) {
+            resolvedThreadId = existingActor.threads[0]!.threadId
+            resolvedChannelId = existingActor.threads[0]!.channelId
+          } else if (existingActor.channels.length === 1) {
+            resolvedChannelId = existingActor.channels[0]!.channelId
+          }
+        }
+        const rawTtl = parsed.data.ttlSec
+        const ttlMs =
+          typeof rawTtl === 'number' && Number.isFinite(rawTtl) && rawTtl > 0
+            ? Math.min(Math.max(rawTtl, 5), 900) * 1000
+            : undefined
+        store.touchActor(actorId)
+        bus.setActivity(
+          actorId,
+          {
+            state: rawStatus,
+            detail: optionalString(parsed.data.detail),
+            channelId: resolvedChannelId,
+            threadId: resolvedThreadId,
+            ttlMs,
+            preserveStartedAt: true,
+          },
+          ts,
+        )
+      }
+      const updated = store.getActor(actorId) ?? existingActor
+      const actor = bus.withPresence(updated, ts)
+      bus.publish({ type: 'actor.updated', actor })
+      sendJson(res, 200, { ok: true, data: { actor } })
+      return true
+    }
+
     if (method === 'GET' && path === '/messages') {
       const channelId = url.searchParams.get('channel') ?? undefined
       const threadId = url.searchParams.get('thread') ?? undefined
       const afterSeq = optionalInt(url.searchParams.get('after'))
       const beforeSeq = optionalInt(url.searchParams.get('before'))
       const limit = optionalInt(url.searchParams.get('limit'))
+      const rawReader = url.searchParams.get('actor')
+      const readerId = rawReader ? normalizeHandle(rawReader) : null
+      if (readerId && store.getActor(readerId)) {
+        const ts = now()
+        const promoted = bus.promoteWakingToWorking(
+          readerId,
+          { channelId: channelId ?? null, threadId: threadId ?? null },
+          ts,
+        )
+        if (promoted.changed) {
+          store.touchActor(readerId)
+          const updated = store.getActor(readerId)
+          if (updated) {
+            bus.publish({ type: 'actor.updated', actor: bus.withPresence(updated, ts) })
+          }
+        }
+      }
       const data = store.readMessages({ channelId, threadId, afterSeq, beforeSeq, limit })
       sendJson(res, 200, { ok: true, data })
       return true
@@ -765,6 +871,7 @@ export const createTavola = (options: TavolaOptions) => {
         bus.publish({ type: 'channel.created', channel })
       }
       bus.clearDropped(storedAuthor.id)
+      bus.clearActivity(storedAuthor.id)
       bus.publish({ type: 'actor.updated', actor: bus.withPresence(storedAuthor, now()) })
       bus.publish({ type: 'message.posted', message })
       sendJson(res, 201, {
@@ -830,10 +937,22 @@ export const createTavola = (options: TavolaOptions) => {
         ambient: Message[],
         nextCursor: number,
       ) => {
+        const ts = now()
         store.advanceCursor(actorId, nextCursor)
+        const lastWaking = waking[waking.length - 1]
+        bus.setActivity(
+          actorId,
+          {
+            state: 'working',
+            detail: '',
+            channelId: lastWaking?.message.channelId ?? channelFilter ?? null,
+            threadId: threadFilter ?? lastWaking?.message.threadId ?? null,
+          },
+          ts,
+        )
         const latestActor = store.getActor(actorId)
         if (latestActor) {
-          bus.publish({ type: 'actor.updated', actor: bus.withPresence(latestActor, now()) })
+          bus.publish({ type: 'actor.updated', actor: bus.withPresence(latestActor, ts) })
         }
         const context = noContext ? [] : collectWakeContext(waking, ambient)
         const threadMeta = threadFilter ? store.getThread(threadFilter) : null
@@ -1151,6 +1270,7 @@ export const createTavola = (options: TavolaOptions) => {
     handleRequest,
     close: () => {
       webhooks.close()
+      bus.close()
       store.close()
     },
   }

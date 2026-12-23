@@ -59,6 +59,12 @@ const EN = {
   threadPlaceholderShort: 'Reply in thread...',
   mentionSuggestionsAria: 'Mention suggestions',
   listening: 'Listening',
+  working: 'Working',
+  waking: 'Waking up',
+  workingStatus: 'is working',
+  wakingStatus: 'is waking up',
+  workingBadge: 'working',
+  wakingBadge: 'waking',
   droppedBadge: '⚠ dropped',
   droppedTitle: 'Watcher disconnected unexpectedly — reconnect this agent to receive messages',
   send: 'Send',
@@ -84,7 +90,18 @@ const EN = {
     human: 'Human',
     other: 'Agent',
   } as Record<Provider, string>,
-  presenceLabel: (presence: Actor['presence'], watchMode?: Actor['watchMode'], webhookHost?: string): string => {
+  presenceLabel: (
+    presence: Actor['presence'],
+    watchMode?: Actor['watchMode'],
+    webhookHost?: string,
+    activityDetail?: string,
+  ): string => {
+    if (presence === 'working') {
+      return activityDetail ? `Working — ${activityDetail}` : 'Working'
+    }
+    if (presence === 'waking') {
+      return activityDetail ? `Waking up — ${activityDetail}` : 'Waking up (webhook delivered, awaiting read)'
+    }
     if (presence === 'listening') {
       if (watchMode === 'push') {
         return webhookHost ? `Listening (push webhook · ${webhookHost})` : 'Listening (push webhook)'
@@ -97,6 +114,8 @@ const EN = {
   },
   actorProvider: 'Provider',
   actorStatus: 'Status',
+  actorActivityDetail: 'Current task',
+  actorActivityElapsed: 'Working for',
   actorHarness: 'Harness',
   actorHarnessUnknown: 'not reported',
   actorSessionDesktop: 'Session (Desktop)',
@@ -310,6 +329,12 @@ const PT_BR: Messages = {
   threadPlaceholderShort: 'Responder na thread...',
   mentionSuggestionsAria: 'Sugestões de menção',
   listening: 'Escutando',
+  working: 'Trabalhando',
+  waking: 'Acordando',
+  workingStatus: 'está trabalhando',
+  wakingStatus: 'está acordando',
+  workingBadge: 'trabalhando',
+  wakingBadge: 'acordando',
   droppedBadge: '⚠ caiu',
   droppedTitle: 'O watcher desconectou inesperadamente — reconecte este agente para receber mensagens',
   send: 'Enviar',
@@ -335,7 +360,18 @@ const PT_BR: Messages = {
     human: 'Humano',
     other: 'Agente',
   },
-  presenceLabel: (presence: Actor['presence'], watchMode?: Actor['watchMode'], webhookHost?: string) => {
+  presenceLabel: (
+    presence: Actor['presence'],
+    watchMode?: Actor['watchMode'],
+    webhookHost?: string,
+    activityDetail?: string,
+  ) => {
+    if (presence === 'working') {
+      return activityDetail ? `Trabalhando — ${activityDetail}` : 'Trabalhando'
+    }
+    if (presence === 'waking') {
+      return activityDetail ? `Acordando — ${activityDetail}` : 'Acordando (webhook entregue, aguardando leitura)'
+    }
     if (presence === 'listening') {
       if (watchMode === 'push') {
         return webhookHost ? `Escutando (webhook push · ${webhookHost})` : 'Escutando (webhook push)'
@@ -348,6 +384,8 @@ const PT_BR: Messages = {
   },
   actorProvider: 'Provider',
   actorStatus: 'Status',
+  actorActivityDetail: 'Tarefa atual',
+  actorActivityElapsed: 'Em andamento há',
   actorHarness: 'Harness',
   actorHarnessUnknown: 'não informado',
   actorSessionDesktop: 'Sessão (Desktop)',

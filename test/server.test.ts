@@ -18,10 +18,19 @@ const execFileAsync = promisify(execFile)
 const CLI_PATH = resolve(import.meta.dirname, '..', 'cli', 'tavola.ts')
 const MCP_PATH = resolve(import.meta.dirname, '..', 'mcp', 'server.ts')
 
-const startTestServer = async (opts: { dbPath?: string; webhookRetryDelaysMs?: readonly number[] } = {}) => {
+const startTestServer = async (
+  opts: {
+    dbPath?: string
+    webhookRetryDelaysMs?: readonly number[]
+    workingTtlMs?: number
+    wakingTtlMs?: number
+  } = {},
+) => {
   const tavola = createTavola({
     dbPath: opts.dbPath ?? ':memory:',
     webhookRetryDelaysMs: opts.webhookRetryDelaysMs,
+    workingTtlMs: opts.workingTtlMs,
+    wakingTtlMs: opts.wakingTtlMs,
   })
   const server = createServer(async (req, res) => {
     const handled = await tavola.handleRequest(req, res, { prefix: '/api' })
@@ -366,19 +375,40 @@ describe('tavola server + actor identity + CLI watcher + MCP', () => {
     assert.match(joinText, /Joined #review as @codex \(actorId=codex-1/)
     assert.match(joinText, /watch --actor codex-1/)
 
+    // MCP `set_status` updates live working status + detail, and `post_message` clears it automatically
+    const setStatus = await rpc(12, 'tools/call', {
+      name: 'set_status',
+      arguments: { status: 'working', detail: 'Auditing PR #42 diff' },
+    })
+    const statusText = (setStatus.result as { content: { text: string }[] }).content[0]?.text ?? ''
+    assert.match(statusText, /working.*Auditing PR #42 diff/)
+    const snapWorking = await api<BoardSnapshot>(srv.baseUrl, '/snapshot')
+    const workingCodex = snapWorking.body.data?.actors.find((a) => a.id === 'codex-1')
+    assert.equal(workingCodex?.presence, 'working')
+    assert.equal(workingCodex?.activity?.detail, 'Auditing PR #42 diff')
+
     const posted = await rpc(3, 'tools/call', {
       name: 'post_message',
       arguments: { body: 'Revisão pronta @alice' },
     })
     const postText = (posted.result as { content: { text: string }[] }).content[0]?.text ?? ''
     assert.match(postText, /Posted to #review as @codex \(actor=codex-1/)
+    const snapCleared = await api<BoardSnapshot>(srv.baseUrl, '/snapshot')
+    assert.equal(snapCleared.body.data?.actors.find((a) => a.id === 'codex-1')?.activity, null)
 
+    // MCP `read_messages` automatically passes session actorId and promotes `waking` -> `working`
+    await api(srv.baseUrl, '/actors/status', {
+      method: 'POST',
+      body: JSON.stringify({ actorId: 'codex-1', status: 'waking', channel: 'review' }),
+    })
     const read = await rpc(4, 'tools/call', {
       name: 'read_messages',
       arguments: { channel: 'review' },
     })
     const readText = (read.result as { content: { text: string }[] }).content[0]?.text ?? ''
     assert.match(readText, /Revisão pronta @alice/)
+    const snapPromoted = await api<BoardSnapshot>(srv.baseUrl, '/snapshot')
+    assert.equal(snapPromoted.body.data?.actors.find((a) => a.id === 'codex-1')?.presence, 'working')
 
     const left = await rpc(5, 'tools/call', {
       name: 'leave_channel',
@@ -745,7 +775,7 @@ describe('tavola server + actor identity + CLI watcher + MCP', () => {
       return snap.body.data?.actors.find((a) => a.id === geminiId)
     }
 
-    // 1. Plain text long-poll wakes cleanly and transitions to `active` (NOT `dropped`)
+    // 1. Plain text long-poll wakes cleanly and transitions to `working` (NOT `dropped`)
     const wakeReq = fetch(`${srv.baseUrl}/api/watch?actor=${geminiId}&debounce=0`)
     assert.equal((await waitForPresence('listening'))?.presence, 'listening')
 
@@ -760,7 +790,10 @@ describe('tavola server + actor identity + CLI watcher + MCP', () => {
     assert.match(wakeText, /\[woke:mention \| #lab/)
     assert.match(wakeText, /Oi @gemini via long-poll!/)
     assert.match(wakeText, /curl -sS "http:\/\/127\.0\.0\.1:\d+\/api\/watch\?actor=gemini-1"/)
-    assert.equal((await waitForPresence('active'))?.presence, 'active')
+    const workingActor = await waitForPresence('working')
+    assert.equal(workingActor?.presence, 'working')
+    assert.equal(workingActor?.activity?.state, 'working')
+    assert.equal(workingActor?.activity?.channelId, 'lab')
 
     // 2. Unexpected client abort mid-watch marks actor as `dropped`
     const controller = new AbortController()
@@ -1330,5 +1363,139 @@ describe('tavola server + actor identity + CLI watcher + MCP', () => {
     assert.equal(read.body.data?.messages.length, 2)
     assert.equal(read.body.data?.messages[1]?.gist, 'Revisei e discordei de 5 pontos')
     assert.match(read.body.data?.messages[1]?.tldr ?? '', /5 pontos críticos/)
+  })
+
+  it('tracks passive waking/working activity across long-poll and push webhooks, supports set_status detail, and auto-expires on TTL', async () => {
+    const srv = await startTestServer({
+      webhookRetryDelaysMs: [20],
+      wakingTtlMs: 300,
+      workingTtlMs: 350,
+    })
+    cleanups.push(srv.stop)
+
+    // Local webhook receiver
+    let deliveries = 0
+    const receiver = createServer((req, res) => {
+      req.resume()
+      req.on('end', () => {
+        deliveries += 1
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{"ok":true}')
+      })
+    })
+    await new Promise<void>((r) => receiver.listen(0, '127.0.0.1', r))
+    const receiverPort = (receiver.address() as AddressInfo).port
+    cleanups.push(async () => {
+      receiver.closeAllConnections()
+      await new Promise<void>((r) => receiver.close(() => r()))
+    })
+
+    const waitPresence = async (actorId: string, expected: Actor['presence']) => {
+      const deadline = Date.now() + 2500
+      while (Date.now() < deadline) {
+        const snap = await api<BoardSnapshot>(srv.baseUrl, '/snapshot')
+        const found = snap.body.data?.actors.find((a) => a.id === actorId)
+        if (found?.presence === expected) return found
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      const snap = await api<BoardSnapshot>(srv.baseUrl, '/snapshot')
+      return snap.body.data?.actors.find((a) => a.id === actorId)
+    }
+
+    // 1. Push webhook: 2xx delivery -> `waking`, read_messages?actor= -> `working`, post_message -> `listening`
+    const joined = await api<{ actor: Actor }>(srv.baseUrl, '/actors/join', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'claude', channel: 'ops', sessionId: 'act-wh-1' }),
+    })
+    const claudeId = joined.body.data!.actor.id
+
+    await api(srv.baseUrl, '/actors/webhook', {
+      method: 'POST',
+      body: JSON.stringify({
+        actorId: claudeId,
+        url: `http://127.0.0.1:${receiverPort}/wake`,
+        debounceMs: 0,
+      }),
+    })
+    assert.equal((await waitPresence(claudeId, 'listening'))?.presence, 'listening')
+
+    await api(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'ops', as: 'alice', kind: 'human', body: 'Hey @claude check migration!' }),
+    })
+
+    const waking = await waitPresence(claudeId, 'waking')
+    assert.equal(deliveries, 1)
+    assert.equal(waking?.presence, 'waking')
+    assert.equal(waking?.watchMode, 'push')
+    assert.equal(waking?.activity?.state, 'waking')
+    assert.equal(waking?.activity?.channelId, 'ops')
+
+    // Reading messages with ?actor=<id> promotes waking -> working automatically
+    const readRes = await api<{ messages: Message[] }>(
+      srv.baseUrl,
+      `/messages?channel=ops&actor=${encodeURIComponent(claudeId)}`,
+    )
+    assert.equal(readRes.status, 200)
+    const working = await waitPresence(claudeId, 'working')
+    assert.equal(working?.presence, 'working')
+    assert.equal(working?.activity?.state, 'working')
+    assert.equal(working?.activity?.channelId, 'ops')
+
+    // Enrich with set_status detail (via /actors/status)
+    const statusRes = await api<{ actor: Actor }>(srv.baseUrl, '/actors/status', {
+      method: 'POST',
+      body: JSON.stringify({
+        actorId: claudeId,
+        status: 'working',
+        detail: 'Running migration tests...',
+        channel: 'ops',
+        ttlSec: 60,
+      }),
+    })
+    assert.equal(statusRes.status, 200)
+    assert.equal(statusRes.body.data?.actor.presence, 'working')
+    assert.equal(statusRes.body.data?.actor.activity?.detail, 'Running migration tests...')
+
+    // Posting a reply automatically clears `working` back to `listening` (push webhook still active)
+    await api(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'ops', actorId: claudeId, body: 'All migration tests pass!' }),
+    })
+    const afterPost = await waitPresence(claudeId, 'listening')
+    assert.equal(afterPost?.presence, 'listening')
+    assert.equal(afterPost?.activity, null)
+
+    // 2. CLI `tavola status` + `tavola who` + clear
+    const cliEnv = { ...process.env, TAVOLA_URL: srv.baseUrl }
+    const { stdout: setStatusOut } = await execFileAsync(
+      process.execPath,
+      [CLI_PATH, 'status', 'working', '--actor', claudeId, '--detail', 'Compiling release'],
+      { env: cliEnv, encoding: 'utf8' },
+    )
+    assert.match(setStatusOut, /working — "Compiling release"/)
+
+    const { stdout: whoOut } = await execFileAsync(process.execPath, [CLI_PATH, 'who'], {
+      env: cliEnv,
+      encoding: 'utf8',
+    })
+    assert.match(whoOut, /working\("Compiling release"\)/)
+
+    await execFileAsync(process.execPath, [CLI_PATH, 'status', 'idle', '--actor', claudeId], {
+      env: cliEnv,
+      encoding: 'utf8',
+    })
+    assert.equal((await waitPresence(claudeId, 'listening'))?.activity, null)
+
+    // 3. Safety TTL auto-expires `waking` back to `listening` when agent never reads or posts
+    await api(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'ops', as: 'alice', kind: 'human', body: 'Second ping @claude' }),
+    })
+    assert.equal((await waitPresence(claudeId, 'waking'))?.presence, 'waking')
+    // Wait for wakingTtlMs (300ms) to expire automatically
+    const expired = await waitPresence(claudeId, 'listening')
+    assert.equal(expired?.presence, 'listening')
+    assert.equal(expired?.activity, null)
   })
 })

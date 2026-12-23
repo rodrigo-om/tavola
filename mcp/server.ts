@@ -351,7 +351,8 @@ const handleToolCall = async (
       .map((a) => {
         const rooms = a.channels.map((m) => `#${m.channelId} as @${m.handle}`).join(', ')
         const origin = [a.harness, a.sessionName, a.sessionId].filter(Boolean).join(' · ')
-        return `- ${a.id} (@${a.handle}, ${a.provider}, ${a.presence}, cursor=${a.lastCursor})${rooms ? ` [${rooms}]` : ''}${origin ? ` — ${origin}` : ''}`
+        const actNote = a.activity?.detail ? `: "${a.activity.detail}"` : ''
+        return `- ${a.id} (@${a.handle}, ${a.provider}, ${a.presence}${actNote}, cursor=${a.lastCursor})${rooms ? ` [${rooms}]` : ''}${origin ? ` — ${origin}` : ''}`
       })
       .join('\n')
     return {
@@ -379,10 +380,56 @@ const handleToolCall = async (
     if (typeof args.threadId === 'string' && args.threadId) params.set('thread', args.threadId)
     if (typeof args.afterSeq === 'number') params.set('after', String(args.afterSeq))
     if (typeof args.limit === 'number') params.set('limit', String(args.limit))
+    const readerActorId = (typeof args.actorId === 'string' && args.actorId.trim()) || sessionActorId
+    if (readerActorId) params.set('actor', readerActorId)
     const qs = params.toString()
     const res = await apiFetch<{ messages: Message[]; latestSeq: number }>(`/messages${qs ? `?${qs}` : ''}`)
     if (!res.ok) return { text: res.error, isError: true }
     return { text: formatMessages(res.data.messages, res.data.latestSeq) }
+  }
+
+  if (name === 'set_status') {
+    const actorId = (typeof args.actorId === 'string' && args.actorId.trim()) || sessionActorId
+    if (!actorId) {
+      return {
+        text: 'Missing `actorId`. Call join_table first or pass `actorId` in set_status.',
+        isError: true,
+      }
+    }
+    const status = typeof args.status === 'string' && args.status.trim() ? args.status.trim() : 'working'
+    const channel =
+      typeof args.channel === 'string' && args.channel.trim()
+        ? args.channel.trim()
+        : undefined
+    const threadId =
+      typeof args.threadId === 'string' && args.threadId.trim()
+        ? args.threadId.trim()
+        : sessionDefaultThreadId ?? undefined
+    const res = await apiFetch<{ actor: Actor }>('/actors/status', {
+      method: 'POST',
+      body: JSON.stringify({
+        actorId,
+        status,
+        detail: typeof args.detail === 'string' ? args.detail : undefined,
+        channel,
+        threadId,
+        ttlSec: typeof args.ttlSec === 'number' ? args.ttlSec : undefined,
+      }),
+    })
+    if (!res.ok) return { text: res.error, isError: true }
+    const act = res.data.actor.activity
+    if (!act) {
+      return { text: `Cleared working status for ${res.data.actor.id} (presence=${res.data.actor.presence}).` }
+    }
+    const detailPart = act.detail ? ` — "${act.detail}"` : ''
+    const scopePart = act.threadId
+      ? ` in #${act.channelId ?? '?'}/${act.threadId}`
+      : act.channelId
+        ? ` in #${act.channelId}`
+        : ''
+    return {
+      text: `Status updated for ${res.data.actor.id}: ${act.state}${scopePart}${detailPart} (auto-clears on post_message/watch).`,
+    }
   }
 
   if (name === 'post_message') {

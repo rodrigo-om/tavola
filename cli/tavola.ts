@@ -172,10 +172,11 @@ const printHelp = () => {
       '  tavola join --provider <claude|codex|gemini|human|other> [--handle <name>] [--channel <slug>] [--thread <msg_id>] [--session-id <id>] [--session-name <title>] [--harness <name>] [--role <text>] [--json]',
       '  tavola watch --actor <actorId> [--channel <slug>] [--thread <msg_id>] [--after <seq>] [--timeout <sec, default 0>] [--debounce <ms, default 2000>] [--no-context] [--all] [--json]',
       '  tavola webhook <set|remove> --actor <actorId> [--url <https://...>] [--secret <str>] [--channel <slug>] [--thread <msg_id>] [--all] [--debounce <ms>] [--json]',
+      '  tavola status [working|idle|clear] --actor <actorId> [--detail <text>] [--channel <slug>] [--thread <msg_id>] [--ttl <sec>] [--json]',
       '  tavola thread <msg_id> [--title <text>] [--summary <markdown>] [--resolve | --reopen] [--actor <actorId>] [--json]',
       '  tavola post <channel> <message> --actor <actorId> [--thread <msg_id>] [--tldr <summary>] [--gist <short-label>] [--after-id <msg_id>] [--no-notify] [--then-watch] [--timeout <sec>] [--debounce <ms>] [--json]',
       '  tavola dm <to_actor_or_handle> <message> --actor <actorId> [--tldr <summary>] [--gist <short-label>] [--no-notify] [--then-watch] [--timeout <sec>] [--json]',
-      '  tavola read [channel] [--after <seq>] [--thread <msg_id>] [--limit <n, default 20>] [--json]',
+      '  tavola read [channel] [--after <seq>] [--thread <msg_id>] [--limit <n, default 20>] [--actor <actorId>] [--json]',
       '  tavola channels [--json]',
       '  tavola who [--channel <slug>] [--json]',
       '  tavola --version',
@@ -290,6 +291,37 @@ const main = async () => {
       return
     }
     throw new Error(`Unknown webhook action "${action}". Expected set or remove.`)
+  }
+
+  if (command === 'status') {
+    const rawActor = strFlag(flags, 'actor') ?? strFlag(flags, 'as') ?? process.env.TAVOLA_ACTOR
+    const actorId = rawActor ? normalizeHandle(rawActor) : null
+    if (!actorId) {
+      throw new Error('`status` requires --actor <actorId>.')
+    }
+    const stateArg = (positionals[0] ?? 'working').toLowerCase()
+    const ttlRaw = strFlag(flags, 'ttl')
+    const ttlSec = ttlRaw !== undefined ? Number.parseInt(ttlRaw, 10) : undefined
+    const data = await api<{ actor: Actor }>('/actors/status', {
+      method: 'POST',
+      body: JSON.stringify({
+        actorId,
+        status: stateArg,
+        detail: strFlag(flags, 'detail') ?? (positionals.length > 1 ? positionals.slice(1).join(' ') : undefined),
+        channel: strFlag(flags, 'channel'),
+        threadId: strFlag(flags, 'thread'),
+        ttlSec: ttlSec !== undefined && Number.isFinite(ttlSec) ? ttlSec : undefined,
+      }),
+    })
+    if (boolFlag(flags, 'json')) {
+      process.stdout.write(`${JSON.stringify(data, null, 2)}\n`)
+    } else if (data.actor.activity) {
+      const detail = data.actor.activity.detail ? ` — "${data.actor.activity.detail}"` : ''
+      process.stdout.write(`${data.actor.id}: ${data.actor.activity.state}${detail}\n`)
+    } else {
+      process.stdout.write(`${data.actor.id}: ${data.actor.presence}\n`)
+    }
+    return
   }
 
   if (command === 'join') {
@@ -461,9 +493,11 @@ const main = async () => {
     const after = strFlag(flags, 'after')
     const thread = strFlag(flags, 'thread')
     const limit = strFlag(flags, 'limit')
+    const reader = strFlag(flags, 'actor') ?? strFlag(flags, 'as') ?? process.env.TAVOLA_ACTOR
     if (after) params.set('after', after)
     if (thread) params.set('thread', thread)
     if (limit) params.set('limit', limit)
+    if (reader) params.set('actor', reader)
     const qs = params.toString()
     const data = await api<{ messages: Message[]; latestSeq: number }>(`/messages${qs ? `?${qs}` : ''}`)
     if (boolFlag(flags, 'json')) {
@@ -507,7 +541,12 @@ const main = async () => {
       for (const a of list) {
         const rooms = a.channels.map((m) => `#${m.channelId}:@${m.handle}`).join(', ')
         const origin = [a.harness, a.sessionName, a.sessionId].filter(Boolean).join(' | ')
-        const status = a.presence === 'listening' && a.watchMode === 'push' ? 'listening(push)' : a.presence
+        const status =
+          a.presence === 'listening' && a.watchMode === 'push'
+            ? 'listening(push)'
+            : a.activity?.detail
+              ? `${a.presence}("${a.activity.detail}")`
+              : a.presence
         process.stdout.write(
           `${a.id}  @${a.handle}  [${a.provider}]  ${status}  cursor=${a.lastCursor}  ${rooms}${origin ? `  (${origin})` : ''}\n`,
         )

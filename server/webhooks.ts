@@ -215,6 +215,7 @@ export const createWebhookManager = (opts: WebhookManagerOptions) => {
     rawBody: string,
     attempt: number,
     deliveredCursor: number,
+    scope: { channelId: string; threadId: string | null },
   ): Promise<void> => {
     if (entry.closed) return
 
@@ -247,8 +248,35 @@ export const createWebhookManager = (opts: WebhookManagerOptions) => {
       if (res.ok) {
         if (entry.closed) return
         entry.inFlight = false
+        const deliveredAt = now()
         store.advanceCursor(entry.config.actorId, deliveredCursor)
-        store.recordWebhookDelivery(entry.config.actorId, status, '', now())
+        store.recordWebhookDelivery(entry.config.actorId, status, '', deliveredAt)
+        const existingActivity = bus.getActivity(entry.config.actorId, deliveredAt)
+        if (existingActivity?.state === 'working') {
+          bus.setActivity(
+            entry.config.actorId,
+            {
+              state: 'working',
+              channelId: scope.channelId,
+              threadId: scope.threadId,
+              preserveStartedAt: true,
+              preserveDetailIfEmpty: true,
+            },
+            deliveredAt,
+          )
+        } else {
+          bus.setActivity(
+            entry.config.actorId,
+            {
+              state: 'waking',
+              detail: '',
+              channelId: scope.channelId,
+              threadId: scope.threadId,
+              preserveStartedAt: true,
+            },
+            deliveredAt,
+          )
+        }
         publishActorUpdate(entry.config.actorId)
         if (entry.pendingWaking.length > 0) {
           scheduleFlush(entry)
@@ -270,7 +298,7 @@ export const createWebhookManager = (opts: WebhookManagerOptions) => {
       store.recordWebhookDelivery(entry.config.actorId, status, `Retry ${attempt + 1}: ${errorMsg}`)
       entry.retryTimer = setTimeout(() => {
         entry.retryTimer = null
-        void postWithRetries(entry, rawBody, attempt + 1, deliveredCursor)
+        void postWithRetries(entry, rawBody, attempt + 1, deliveredCursor, scope)
       }, delay)
       entry.retryTimer.unref()
       return
@@ -298,7 +326,10 @@ export const createWebhookManager = (opts: WebhookManagerOptions) => {
 
     const payload = buildPayload(entry, waking, ambientCount, nextCursor)
     const rawBody = JSON.stringify(payload)
-    void postWithRetries(entry, rawBody, 0, nextCursor)
+    void postWithRetries(entry, rawBody, 0, nextCursor, {
+      channelId: payload.channelId,
+      threadId: payload.threadId,
+    })
   }
 
   const scheduleFlush = (entry: ActiveWebhook) => {

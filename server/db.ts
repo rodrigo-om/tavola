@@ -492,7 +492,7 @@ const toActorWebhookInfo = (row: ActorWebhookRow): ActorWebhookInfo => ({
   lastError: row.last_error,
 })
 
-export type StoredActor = Omit<Actor, 'presence' | 'listeningOn' | 'watchMode'>
+export type StoredActor = Omit<Actor, 'presence' | 'listeningOn' | 'watchMode' | 'activity'>
 
 export type StoreOptions = {
   now?: () => number

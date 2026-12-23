@@ -2,9 +2,22 @@ export type ParticipantKind = 'human' | 'agent'
 
 export type Provider = 'human' | 'claude' | 'codex' | 'gemini' | 'other'
 
-export type PresenceState = 'listening' | 'active' | 'idle' | 'dropped'
+export type PresenceState = 'listening' | 'waking' | 'working' | 'active' | 'idle' | 'dropped'
 
 export type WatchMode = 'none' | 'poll' | 'push'
+
+export type ActivityState = 'waking' | 'working'
+
+export type ActorActivity = {
+  state: ActivityState
+  /** Optional short human-readable status note (e.g. "Running migration tests..."). */
+  detail: string
+  channelId: string | null
+  threadId: string | null
+  startedAt: number
+  updatedAt: number
+  expiresAt: number
+}
 
 export type ActorWebhookInfo = {
   /** Safe hostname:port summary (never includes path, query string, or secret token). */
@@ -92,6 +105,7 @@ export type Actor = {
   presence: PresenceState
   watchMode: WatchMode
   listeningOn: readonly string[]
+  activity: ActorActivity | null
   webhook: ActorWebhookInfo | null
   lastSeenAt: number
   joinedAt: number

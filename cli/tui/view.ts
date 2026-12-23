@@ -295,12 +295,19 @@ const presence = (a: Actor): Line => {
   const mark =
     a.presence === 'dropped'
       ? { text: '⚠ ', style: S.error }
-      : a.presence === 'listening'
-        ? { text: '● ', style: S.ok }
-        : a.presence === 'active'
-          ? { text: '● ', style: S.warn }
-          : { text: '○ ', style: S.dim }
-  return [mark, { text: a.handle, style: '' }]
+      : a.presence === 'working'
+        ? { text: '◐ ', style: S.warn }
+        : a.presence === 'waking'
+          ? { text: '◔ ', style: S.warn }
+          : a.presence === 'listening'
+            ? { text: '● ', style: S.ok }
+            : a.presence === 'active'
+              ? { text: '● ', style: S.warn }
+              : { text: '○ ', style: S.dim }
+  const detail = a.activity?.detail ? ` · ${a.activity.detail}` : a.presence === 'working' ? ' · working' : a.presence === 'waking' ? ' · waking' : ''
+  return detail
+    ? [mark, { text: a.handle, style: '' }, { text: detail, style: S.dim }]
+    : [mark, { text: a.handle, style: '' }]
 }
 
 const alertStyle = (ui: Ui) => (ui.alerts === 'blink' ? S.alertBlink : S.alert)
