@@ -853,7 +853,6 @@ body,
   flex-direction: column;
   gap: 14px;
   touch-action: pan-y;
-  will-change: transform;
 }
 
 .empty-state {
@@ -3100,6 +3099,7 @@ html.tauri-mac .topbar {
   border: 1px solid var(--border);
   background: var(--bg-subtle);
   overflow: hidden;
+  isolation: isolate;
   flex-shrink: 0;
   min-width: 0;
   transition: border-color 160ms ease, background-color 160ms ease, box-shadow 180ms ease;
@@ -3230,6 +3230,12 @@ html.tauri-mac .topbar {
 .sz-stage.is-measuring .sz-group-header,
 .sz-stage.is-measuring .sz-group-outcome,
 .sz-stage.is-measuring .sz-full-chrome {
+  height: auto !important;
+  opacity: 0 !important;
+}
+
+.sz-stage.is-measuring .sz-day-sep {
+  display: flex !important;
   height: auto !important;
   opacity: 0 !important;
 }

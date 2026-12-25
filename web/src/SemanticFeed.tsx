@@ -92,13 +92,21 @@ type CachedGroup = {
   headerEl: HTMLElement | null
   outcomeEl: HTMLElement | null
   msgsWrap: HTMLElement | null
+  threadExpanded: HTMLElement | null
+  threadRail: HTMLElement | null
   chromes: HTMLElement[]
   isThread: boolean
+  isResolved: boolean
   hasTitle: boolean
   headH: number
   outcomeH: number
   chromeH: number
   wasCardLike: boolean
+}
+
+type CachedDaySep = {
+  el: HTMLElement
+  h: number
 }
 
 type AnchorState = {
@@ -260,6 +268,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
   // Direct DOM caches built once per morph session (zero querySelector/getComputedStyle per frame!)
   const cachedRowsRef = useRef<CachedRow[]>([])
   const cachedGroupsRef = useRef<CachedGroup[]>([])
+  const cachedDaySepsRef = useRef<CachedDaySep[]>([])
   const morphEnvRef = useRef<MorphSessionEnv>({
     reduced: false,
     dark: false,
@@ -378,6 +387,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
       for (const g of groups) {
         g.groupEl.classList.remove('is-card-like')
         g.groupEl.style.borderColor = ''
+        g.groupEl.style.borderLeftColor = ''
         if (g.headerEl) {
           g.headerEl.style.height = ''
           g.headerEl.style.opacity = ''
@@ -390,6 +400,15 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
           g.msgsWrap.style.gap = ''
           g.msgsWrap.style.padding = ''
         }
+        if (g.threadExpanded) {
+          g.threadExpanded.style.gap = ''
+        }
+        if (g.threadRail) {
+          g.threadRail.style.width = ''
+          g.threadRail.style.opacity = ''
+          g.threadRail.style.padding = ''
+          g.threadRail.style.overflow = ''
+        }
         for (const chrome of g.chromes) {
           chrome.style.height = ''
           chrome.style.opacity = ''
@@ -398,6 +417,17 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
         }
       }
       cachedGroupsRef.current = []
+    }
+
+    const daySeps = cachedDaySepsRef.current
+    if (daySeps.length > 0) {
+      for (const d of daySeps) {
+        d.el.style.height = ''
+        d.el.style.opacity = ''
+        d.el.style.margin = ''
+        d.el.style.overflow = ''
+      }
+      cachedDaySepsRef.current = []
     }
 
     const rows = cachedRowsRef.current
@@ -506,6 +536,8 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
       const outcomeEl = groupEl.querySelector<HTMLElement>(':scope > .sz-group-outcome')
       const outInner = outcomeEl?.querySelector<HTMLElement>(':scope > .sz-group-outcome-inner')
       const msgsWrap = groupEl.querySelector<HTMLElement>(':scope > .sz-group-messages')
+      const threadExpanded = msgsWrap?.querySelector<HTMLElement>(':scope > .sz-thread-expanded') ?? null
+      const threadRail = threadExpanded?.querySelector<HTMLElement>(':scope > .sz-thread-rail') ?? null
       const chromes = [...groupEl.querySelectorAll<HTMLElement>('.sz-full-chrome')]
       const chromeInner = groupEl.querySelector<HTMLElement>('.sz-full-chrome-inner')
 
@@ -515,8 +547,11 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
         headerEl,
         outcomeEl,
         msgsWrap,
+        threadExpanded,
+        threadRail,
         chromes,
         isThread: groupEl.dataset.groupKind === 'thread',
+        isResolved: groupEl.classList.contains('is-resolved'),
         hasTitle: groupEl.dataset.hasTitle === '1',
         headH: headInner ? Math.ceil(headInner.offsetHeight) : 0,
         outcomeH: outInner ? Math.ceil(outInner.offsetHeight) : 0,
@@ -525,10 +560,16 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
       })
     }
 
+    const daySeps: CachedDaySep[] = []
+    for (const el of stage.querySelectorAll<HTMLElement>('.sz-day-sep')) {
+      daySeps.push({ el, h: Math.max(18, Math.ceil(el.offsetHeight) || 18) })
+    }
+
     stage.classList.remove('is-measuring')
 
     cachedRowsRef.current = rows
     cachedGroupsRef.current = groups
+    cachedDaySepsRef.current = daySeps
   }, [feedRef])
 
   // Capture focal anchor right before a pinch or button transition begins (pure read pass!).
@@ -664,10 +705,12 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
       const groups = cachedGroupsRef.current
       const anchor = anchorRef.current
 
-      // 1. Groups (topic headers bloom at 2.85 -> 2.05; Map card + outcome bloom at 1.85 -> 1.0)
+      // 1. Groups & day separators (smooth bloom/fold with zero abrupt pop-in!)
       const headT = smoothstep(2.85, 2.05, z)
+      const dayT = smoothstep(2.65, 2.05, z)
       const mapT = smoothstep(1.85, 1.0, z)
       const foldT = smoothstep(1.0, 1.85, z)
+      const railT = smoothstep(2.15, 2.85, z) * foldT
       const chromeT = smoothstep(3.15, 3.85, z)
       const baseGap = lerp(6, 10, smoothstep(2, 4, z))
       const effectiveGap = baseGap * foldT
@@ -678,9 +721,21 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
           ? `${(lerp(0, 6, foldT)).toFixed(1)}px ${(lerp(0, 10, mapT)).toFixed(1)}px ${(lerp(0, 8, foldT)).toFixed(1)}px`
           : '0px'
       const gapStr = `${effectiveGap.toFixed(2)}px`
+      const railWStr = `${(20 * railT).toFixed(2)}px`
+      const railGapStr = `${(8 * railT).toFixed(2)}px`
+      const railOpStr = railT.toFixed(3)
       const chromeOpStr = chromeT.toFixed(3)
       const chromeMtStr = `${(6 * chromeT).toFixed(2)}px`
       const chromeOvStr = chromeT < 0.99 ? 'hidden' : ''
+
+      const daySeps = cachedDaySepsRef.current
+      for (let di = 0; di < daySeps.length; di += 1) {
+        const d = daySeps[di]!
+        d.el.style.height = `${(d.h * dayT).toFixed(2)}px`
+        d.el.style.opacity = dayT.toFixed(3)
+        d.el.style.margin = dayT > 0.02 ? `${(6 * dayT).toFixed(1)}px 0 0` : '0px'
+        d.el.style.overflow = 'hidden'
+      }
 
       for (let gi = 0; gi < groups.length; gi += 1) {
         const g = groups[gi]!
@@ -696,6 +751,12 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
         }
         g.groupEl.style.borderColor =
           mapT > 0.01 ? `color-mix(in srgb, var(--border) ${borderPct}%, transparent)` : 'transparent'
+        if (g.isThread && mapT > 0.01) {
+          const accentVar = g.isResolved ? 'var(--listening)' : 'var(--accent)'
+          g.groupEl.style.borderLeftColor = `color-mix(in srgb, ${accentVar} ${borderPct}%, transparent)`
+        } else {
+          g.groupEl.style.borderLeftColor = ''
+        }
 
         if (g.outcomeEl && g.outcomeH > 0) {
           g.outcomeEl.style.height = `${(g.outcomeH * mapT).toFixed(2)}px`
@@ -704,6 +765,15 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
         if (g.msgsWrap) {
           g.msgsWrap.style.gap = gapStr
           g.msgsWrap.style.padding = padStr
+        }
+        if (g.threadExpanded) {
+          g.threadExpanded.style.gap = railGapStr
+        }
+        if (g.threadRail) {
+          g.threadRail.style.width = railWStr
+          g.threadRail.style.opacity = railOpStr
+          g.threadRail.style.padding = railT > 0.05 ? '2px 0' : '0'
+          g.threadRail.style.overflow = 'hidden'
         }
         for (let ci = 0; ci < g.chromes.length; ci += 1) {
           const chrome = g.chromes[ci]!
@@ -744,7 +814,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
           ? `blur(${((1 - op2) * maxBlur).toFixed(2)}px)`
           : 'none'
 
-      const visMargin = 360
+      const visMargin = 700
       const viewTop = -visMargin
       const viewBottom = env.feedHeight + visMargin
       const anchorIdx = anchor ? clamp(anchor.rowIndex, 0, Math.max(0, rows.length - 1)) : 0
