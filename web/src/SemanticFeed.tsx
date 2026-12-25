@@ -705,7 +705,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
       const groups = cachedGroupsRef.current
       const anchor = anchorRef.current
 
-      // 1. Groups & day separators (smooth bloom/fold with zero abrupt pop-in!)
+      // 1. Groups & day separators (integer-rounded to avoid subpixel compositor seams!)
       const headT = smoothstep(2.85, 2.05, z)
       const dayT = smoothstep(2.65, 2.05, z)
       const mapT = smoothstep(1.85, 1.0, z)
@@ -713,27 +713,27 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
       const railT = smoothstep(2.15, 2.85, z) * foldT
       const chromeT = smoothstep(3.15, 3.85, z)
       const baseGap = lerp(6, 10, smoothstep(2, 4, z))
-      const effectiveGap = baseGap * foldT
+      const effectiveGap = Math.round(baseGap * foldT)
       const cardLike = mapT > 0.06
       const borderPct = Math.round(mapT * 100)
       const padStr =
         mapT > 0.04
-          ? `${(lerp(0, 6, foldT)).toFixed(1)}px ${(lerp(0, 10, mapT)).toFixed(1)}px ${(lerp(0, 8, foldT)).toFixed(1)}px`
+          ? `${Math.round(lerp(0, 6, foldT))}px ${Math.round(lerp(0, 10, mapT))}px ${Math.round(lerp(0, 8, foldT))}px`
           : '0px'
-      const gapStr = `${effectiveGap.toFixed(2)}px`
-      const railWStr = `${(20 * railT).toFixed(2)}px`
-      const railGapStr = `${(8 * railT).toFixed(2)}px`
+      const gapStr = `${effectiveGap}px`
+      const railWStr = `${Math.round(20 * railT)}px`
+      const railGapStr = `${Math.round(8 * railT)}px`
       const railOpStr = railT.toFixed(3)
       const chromeOpStr = chromeT.toFixed(3)
-      const chromeMtStr = `${(6 * chromeT).toFixed(2)}px`
+      const chromeMtStr = `${Math.round(6 * chromeT)}px`
       const chromeOvStr = chromeT < 0.99 ? 'hidden' : ''
 
       const daySeps = cachedDaySepsRef.current
       for (let di = 0; di < daySeps.length; di += 1) {
         const d = daySeps[di]!
-        d.el.style.height = `${(d.h * dayT).toFixed(2)}px`
+        d.el.style.height = `${Math.round(d.h * dayT)}px`
         d.el.style.opacity = dayT.toFixed(3)
-        d.el.style.margin = dayT > 0.02 ? `${(6 * dayT).toFixed(1)}px 0 0` : '0px'
+        d.el.style.margin = dayT > 0.02 ? `${Math.round(6 * dayT)}px 0 0` : '0px'
         d.el.style.overflow = 'hidden'
       }
 
@@ -742,7 +742,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
         const effectiveHeadT =
           g.isThread && g.hasTitle ? Math.max(headT, smoothstep(3.8, 3.15, z)) : headT
         if (g.headerEl) {
-          g.headerEl.style.height = `${(g.headH * effectiveHeadT).toFixed(2)}px`
+          g.headerEl.style.height = `${Math.round(g.headH * effectiveHeadT)}px`
           g.headerEl.style.opacity = effectiveHeadT.toFixed(3)
         }
         if (cardLike !== g.wasCardLike) {
@@ -759,7 +759,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
         }
 
         if (g.outcomeEl && g.outcomeH > 0) {
-          g.outcomeEl.style.height = `${(g.outcomeH * mapT).toFixed(2)}px`
+          g.outcomeEl.style.height = `${Math.round(g.outcomeH * mapT)}px`
           g.outcomeEl.style.opacity = mapT.toFixed(3)
         }
         if (g.msgsWrap) {
@@ -777,14 +777,14 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
         }
         for (let ci = 0; ci < g.chromes.length; ci += 1) {
           const chrome = g.chromes[ci]!
-          chrome.style.height = `${(g.chromeH * chromeT).toFixed(2)}px`
+          chrome.style.height = `${Math.round(g.chromeH * chromeT)}px`
           chrome.style.opacity = chromeOpStr
           chrome.style.marginTop = chromeMtStr
           chrome.style.overflow = chromeOvStr
         }
       }
 
-      // 2. Pure-arithmetic visibility culling around the focal anchor (ZERO getBoundingClientRect calls!)
+      // 2. Pure-arithmetic visibility culling + bell-curve blur (zero low-opacity/high-blur FBO seam!)
       const isUpperBand = z >= 3
       const tBand = isUpperBand ? clamp(z - 3, 0, 1) : clamp(z - 2, 0, 1)
       const geoT = smoothstep(0, 1, tBand)
@@ -801,18 +801,16 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
       const foldOpStr = foldT.toFixed(3)
       const rowOvStr = foldT < 0.99 ? 'hidden' : 'visible'
 
-      const blur4Str =
-        op4 > 0.008 && maxBlur > 0 && (1 - op4) * maxBlur > 0.08
-          ? `blur(${((1 - op4) * maxBlur).toFixed(2)}px)`
-          : 'none'
-      const blur3Str =
-        op3 > 0.008 && maxBlur > 0 && (1 - op3) * maxBlur > 0.08
-          ? `blur(${((1 - op3) * maxBlur).toFixed(2)}px)`
-          : 'none'
-      const blur2Str =
-        op2 > 0.008 && maxBlur > 0 && (1 - op2) * maxBlur > 0.08
-          ? `blur(${((1 - op2) * maxBlur).toFixed(2)}px)`
-          : 'none'
+      // Bell-curve blur peaks smoothly at op=0.5 and drops to 0 at op->0 and op->1,
+      // preventing macOS Metal/Skia premultiplied-alpha 1px magenta seams at low opacity!
+      const bellBlur = (op: number): string => {
+        if (maxBlur <= 0 || op <= 0.04 || op >= 0.98) return 'none'
+        const px = Math.round(4 * op * (1 - op) * maxBlur * 2) / 2
+        return px >= 0.5 ? `blur(${px}px)` : 'none'
+      }
+      const blur4Str = bellBlur(op4)
+      const blur3Str = bellBlur(op3)
+      const blur2Str = bellBlur(op2)
 
       const visMargin = 700
       const viewTop = -visMargin
@@ -848,7 +846,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
 
       // 3. Pure write pass (ZERO DOM reads inside the loop!)
       const applyLayer = (el: HTMLElement, op: number, blurStr: string) => {
-        const vis = op > 0.008
+        const vis = op > 0.025
         el.style.position = 'absolute'
         el.style.visibility = vis ? 'visible' : 'hidden'
         el.style.opacity = vis ? op.toFixed(3) : '0'
@@ -858,9 +856,9 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
 
       for (let i = 0; i < rows.length; i += 1) {
         const r = rows[i]!
-        const h = rowHeights[i]!
-        const effH = h * foldT
-        r.rowEl.style.height = `${effH.toFixed(2)}px`
+        const h = Math.round(rowHeights[i]!)
+        const effH = Math.round(h * foldT)
+        r.rowEl.style.height = `${effH}px`
         r.rowEl.style.opacity = foldOpStr
         r.rowEl.style.overflow = rowOvStr
 
@@ -878,14 +876,14 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
         r.wasVisible = true
         r.everVisible = true
         const m = r.m
-        const w = isUpperBand ? lerp(m.w3, m.w4, geoT) : lerp(m.w2, m.w3, geoT)
-        const radius = isUpperBand
-          ? 10
-          : Math.min(lerp(18, 10, smoothstep(0, 0.55, geoT)), h * 0.5)
+        const w = Math.round(isUpperBand ? lerp(m.w3, m.w4, geoT) : lerp(m.w2, m.w3, geoT))
+        const radius = Math.round(
+          isUpperBand ? 10 : Math.min(lerp(18, 10, smoothstep(0, 0.55, geoT)), h * 0.5),
+        )
 
-        r.bubble.style.width = `${w.toFixed(2)}px`
-        r.bubble.style.height = `${h.toFixed(2)}px`
-        r.bubble.style.borderRadius = `${radius.toFixed(2)}px`
+        r.bubble.style.width = `${w}px`
+        r.bubble.style.height = `${h}px`
+        r.bubble.style.borderRadius = `${radius}px`
 
         if (r.isHuman) {
           r.bubble.style.backgroundColor = humanBgStr

@@ -3099,7 +3099,6 @@ html.tauri-mac .topbar {
   border: 1px solid var(--border);
   background: var(--bg-subtle);
   overflow: hidden;
-  isolation: isolate;
   flex-shrink: 0;
   min-width: 0;
   transition: border-color 160ms ease, background-color 160ms ease, box-shadow 180ms ease;
@@ -3120,6 +3119,7 @@ html.tauri-mac .topbar {
 
 .sz-stage.is-morphing .sz-bubble {
   transition: none;
+  transform: translateZ(0);
 }
 
 .sz-stage.is-morphing .zoom-inline-expanded,
