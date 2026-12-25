@@ -1,10 +1,10 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { exportFilename, exportToMarkdown } from '../../shared/export.ts'
 import { isDmChannelId, normalizeHandle } from '../../shared/protocol.ts'
 import { formatQuotedReply } from '../../shared/quotes.ts'
 import type { DraftQuote } from '../../shared/quotes.ts'
-import { groupChannelThreads, threadUnreadCount } from '../../shared/threads.ts'
-import type { Actor, BoardEvent, BoardSettings, Channel, Message, Provider, ThreadMeta, ZoomLevel } from '../../shared/types.ts'
+import { groupChannelThreads } from '../../shared/threads.ts'
+import type { Actor, BoardEvent, BoardSettings, Channel, Message, ThreadMeta, ZoomLevel } from '../../shared/types.ts'
 import { ActorModal } from './ActorModal.tsx'
 import { createClient } from './api.ts'
 import type { ServerInfo } from './api.ts'
@@ -29,15 +29,12 @@ import { ProviderIcon } from './ProviderIcon.tsx'
 import { QuoteTray, SelectionQuotePopover } from './QuoteUi.tsx'
 import type { PendingQuoteInput } from './QuoteUi.tsx'
 import { SemanticFeed } from './SemanticFeed.tsx'
+import type { SemanticFeedHandle } from './SemanticFeed.tsx'
 import { SettingsModal } from './SettingsModal.tsx'
 import type { FeedWidthMode } from './SettingsModal.tsx'
 import { TavolaLogo } from './TavolaLogo.tsx'
-import { ThreadMenu } from './ThreadMenu.tsx'
 
 const client = createClient('/api')
-
-const formatTime = (ts: number, locale: Locale) =>
-  new Date(ts).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
 const loadStoredHandle = (): string => {
   try {
@@ -163,20 +160,8 @@ export const App = () => {
   const t = getMessages(locale)
 
   const feedRef = useRef<HTMLDivElement | null>(null)
+  const semanticFeedRef = useRef<SemanticFeedHandle | null>(null)
   const threadActionsRef = useRef<HTMLDivElement | null>(null)
-  const zoomLevelRef = useRef<ZoomLevel>(zoomLevel)
-  zoomLevelRef.current = zoomLevel
-  const hoveredAnchorRef = useRef<{ id: string; ts: number } | null>(null)
-  const pendingFlipRef = useRef<{
-    fromLevel: ZoomLevel
-    toLevel: ZoomLevel
-    anchorId: string | null
-    anchorCenterOffset: number
-    pinnedToBottom: boolean
-    focalY: number
-    prevRects: Map<string, { left: number; right: number; top: number; width: number; height: number }>
-  } | null>(null)
-  const runningAnimationsRef = useRef<Animation[]>([])
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const activeChannelRef = useRef(activeChannelId)
   activeChannelRef.current = activeChannelId
@@ -262,118 +247,20 @@ export const App = () => {
     setExpandedInlineIds(new Set())
   }, [activeChannelId, activeThreadId])
 
-  const captureFlipSnapshot = (
-    fromLevel: ZoomLevel,
-    toLevel: ZoomLevel,
-    opts?: { focalClientY?: number; anchorId?: string },
-  ) => {
-    const feed = feedRef.current
-    if (!feed) return null
-    const feedRect = feed.getBoundingClientRect()
-    const hasExplicitPointerY = opts?.focalClientY !== undefined
-    const focalY = opts?.focalClientY ?? feedRect.top + feedRect.height * 0.45
-    const pinnedToBottom =
-      !opts?.anchorId &&
-      !hasExplicitPointerY &&
-      feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48
-
-    const nodes = feed.querySelectorAll<HTMLElement>('[data-zoom-anchor]')
-    const prevRects = new Map<
-      string,
-      { left: number; right: number; top: number; width: number; height: number }
-    >()
-
-    let directHit: { id: string; centerOffset: number } | null = null
-    let hoveredVisible: { id: string; centerOffset: number } | null = null
-    let nearest: { id: string; centerOffset: number; dist: number } | null = null
-    const recentHover =
-      hoveredAnchorRef.current && Date.now() - hoveredAnchorRef.current.ts < 8000
-        ? hoveredAnchorRef.current.id
-        : null
-
-    for (const el of nodes) {
-      const id = el.dataset.zoomAnchor
-      if (!id) continue
-      const rect = el.getBoundingClientRect()
-      if (rect.bottom < feedRect.top - 300 || rect.top > feedRect.bottom + 300) continue
-      prevRects.set(id, {
-        left: rect.left,
-        right: rect.right,
-        top: rect.top,
-        width: rect.width,
-        height: rect.height,
-      })
-      if (rect.bottom >= feedRect.top && rect.top <= feedRect.bottom) {
-        const clampedTop = Math.max(rect.top, feedRect.top)
-        const clampedBottom = Math.min(rect.bottom, feedRect.bottom)
-        const visibleCenter = (clampedTop + clampedBottom) / 2
-        const centerOffset = visibleCenter - feedRect.top
-
-        if (hasExplicitPointerY && rect.top <= focalY && rect.bottom >= focalY) {
-          directHit = { id, centerOffset }
-        }
-        if (recentHover && id === recentHover) {
-          hoveredVisible = { id, centerOffset }
-        }
-        const dist = Math.abs(visibleCenter - focalY)
-        if (!nearest || dist < nearest.dist) {
-          nearest = { id, centerOffset, dist }
-        }
-      }
-    }
-
-    let anchorId: string | null = opts?.anchorId ?? null
-    let anchorCenterOffset = feed.clientHeight * 0.35
-
-    if (anchorId) {
-      const r = prevRects.get(anchorId)
-      anchorCenterOffset = r
-        ? Math.max(48, Math.min(r.top + r.height / 2 - feedRect.top, feed.clientHeight - 48))
-        : Math.min(140, feed.clientHeight * 0.28)
-    } else if (directHit) {
-      anchorId = directHit.id
-      anchorCenterOffset = directHit.centerOffset
-    } else if (!hasExplicitPointerY && hoveredVisible) {
-      anchorId = hoveredVisible.id
-      anchorCenterOffset = hoveredVisible.centerOffset
-    } else if (nearest) {
-      anchorId = nearest.id
-      anchorCenterOffset = nearest.centerOffset
-    }
-
-    return {
-      fromLevel,
-      toLevel,
-      anchorId,
-      anchorCenterOffset: Math.max(36, Math.min(anchorCenterOffset, feed.clientHeight - 36)),
-      pinnedToBottom,
-      focalY,
-      prevRects,
-    }
-  }
-
   const changeZoomLevel = (
     nextLevel: ZoomLevel,
-    opts?: { focalClientY?: number; anchorId?: string; flash?: boolean },
+    opts?: { focalClientY?: number; anchorId?: string; flash?: boolean; instant?: boolean },
   ) => {
     const clamped = Math.max(1, Math.min(4, nextLevel)) as ZoomLevel
-    const feed = feedRef.current
-    if (clamped !== zoomLevelRef.current) {
-      pendingFlipRef.current = captureFlipSnapshot(zoomLevelRef.current, clamped, opts)
-    }
     if (opts?.flash && opts.anchorId) {
       setHighlightedMessageId(opts.anchorId)
       if (flashTimerRef.current) clearTimeout(flashTimerRef.current)
       flashTimerRef.current = setTimeout(() => setHighlightedMessageId(null), 1400)
     }
-    if (clamped !== zoomLevelRef.current) {
+    if (semanticFeedRef.current) {
+      semanticFeedRef.current.animateTo(clamped, opts)
+    } else {
       setZoomLevel(clamped)
-    } else if (opts?.anchorId && feed) {
-      const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(opts.anchorId) : opts.anchorId
-      const target = feed.querySelector<HTMLElement>(`[data-zoom-anchor="${escaped}"]`)
-      if (target) {
-        target.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      }
     }
   }
 
@@ -397,276 +284,6 @@ export const App = () => {
     }
     changeZoomLevel(4, { anchorId: messageId, flash: true })
   }
-
-  // Restore scroll anchor synchronously & run 60fps FLIP geometry morph + blur crossfade.
-  useLayoutEffect(() => {
-    const snap = pendingFlipRef.current
-    if (!snap) return
-    pendingFlipRef.current = null
-    const feed = feedRef.current
-    if (!feed) return
-
-    for (const anim of runningAnimationsRef.current) {
-      anim.cancel()
-    }
-    runningAnimationsRef.current = []
-
-    // 1. Restore scroll position anchored to the focal bubble's vertical center (or bottom if pinned).
-    if (snap.pinnedToBottom) {
-      feed.scrollTop = feed.scrollHeight
-    } else if (snap.anchorId) {
-      const escaped =
-        typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(snap.anchorId) : snap.anchorId
-      let target = feed.querySelector<HTMLElement>(`[data-zoom-anchor="${escaped}"]`)
-      if (!target) {
-        const groups = feed.querySelectorAll<HTMLElement>('[data-zoom-ids]')
-        for (const g of groups) {
-          const ids = (g.dataset.zoomIds ?? '').split(',')
-          if (ids.includes(snap.anchorId)) {
-            target = g
-            break
-          }
-        }
-      }
-      if (target) {
-        const feedRect = feed.getBoundingClientRect()
-        const targetRect = target.getBoundingClientRect()
-        // For tall expanded bubbles (>65% of feed height), keep the top readable near upper-third;
-        // otherwise keep the bubble's exact vertical center pinned to the cursor/focal offset!
-        const delta =
-          targetRect.height > feedRect.height * 0.65
-            ? targetRect.top - feedRect.top - Math.min(snap.anchorCenterOffset * 0.55, 110)
-            : targetRect.top + targetRect.height / 2 - feedRect.top - snap.anchorCenterOffset
-        feed.scrollTop = Math.max(0, feed.scrollTop + delta)
-      }
-    }
-
-    if (
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    ) {
-      return
-    }
-
-    // 2. FLIP-morph every visible bubble (width, height, Y glide) + blur-crossfade its inner text.
-    const feedRect = feed.getBoundingClientRect()
-    const zoomingIn = snap.toLevel > snap.fromLevel
-    const isMajorMorph =
-      (snap.fromLevel === 3 && snap.toLevel === 4) ||
-      (snap.fromLevel === 4 && snap.toLevel === 3) ||
-      Math.abs(snap.toLevel - snap.fromLevel) >= 2
-    const duration = isMajorMorph ? 480 : 410
-    const easing = 'cubic-bezier(0.2, 0.9, 0.25, 1)'
-    const nextNodes = feed.querySelectorAll<HTMLElement>('[data-zoom-anchor]')
-    const animations: Animation[] = []
-
-    for (const el of nextNodes) {
-      const id = el.dataset.zoomAnchor
-      if (!id) continue
-      const nextRect = el.getBoundingClientRect()
-      if (nextRect.bottom < feedRect.top - 220 || nextRect.top > feedRect.bottom + 220) continue
-
-      const prev = snap.prevRects.get(id)
-      const isHuman = el.classList.contains('is-human')
-      const originX = isHuman ? 'right' : 'left'
-
-      if (prev && nextRect.width > 1 && nextRect.height > 1) {
-        const dx = isHuman ? prev.right - nextRect.right : prev.left - nextRect.left
-        const dy = prev.top - nextRect.top
-        const sx = Math.max(0.25, Math.min(2.8, prev.width / nextRect.width))
-        const sy = Math.max(0.14, Math.min(4.2, prev.height / nextRect.height))
-
-        if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5 || Math.abs(sx - 1) > 0.02 || Math.abs(sy - 1) > 0.02) {
-          animations.push(
-            el.animate(
-              [
-                {
-                  transformOrigin: `${originX} top`,
-                  transform: `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`,
-                },
-                {
-                  transformOrigin: `${originX} top`,
-                  transform: 'translate(0, 0) scale(1, 1)',
-                },
-              ],
-              { duration, easing },
-            ),
-          )
-        }
-
-        const inner = el.querySelector<HTMLElement>('.zoom-morph-content')
-        if (inner) {
-          animations.push(
-            inner.animate(
-              [
-                { opacity: 0, filter: 'blur(4px)' },
-                { opacity: 0.14, filter: 'blur(2.5px)', offset: 0.28 },
-                { opacity: 1, filter: 'blur(0px)' },
-              ],
-              { duration, easing: 'ease-out' },
-            ),
-          )
-        }
-      } else {
-        const center = nextRect.top + nextRect.height / 2
-        const sign = center < snap.focalY ? -1 : 1
-        const startDy = zoomingIn ? sign * -32 : sign * 58
-        const startScale = zoomingIn ? 0.94 : 1.04
-        animations.push(
-          el.animate(
-            [
-              {
-                transformOrigin: `${originX} center`,
-                opacity: 0,
-                transform: `translateY(${startDy}px) scale(${startScale})`,
-                filter: 'blur(3px)',
-              },
-              {
-                transformOrigin: `${originX} center`,
-                opacity: 1,
-                transform: 'translateY(0) scale(1)',
-                filter: 'blur(0px)',
-              },
-            ],
-            { duration: Math.round(duration * 0.92), easing },
-          ),
-        )
-      }
-    }
-
-    runningAnimationsRef.current = animations
-  }, [zoomLevel, activeThreadId])
-
-  // Track hovered bubble + progressive pinch-to-zoom (touch 2-finger & trackpad Ctrl+Wheel).
-  useEffect(() => {
-    const feed = feedRef.current
-    if (!feed) return
-
-    let pinchStartDist: number | null = null
-    let pinchMidY = 0
-    let wheelAccum = 0
-    let lastWheelStepAt = 0
-    let wheelResetTimer: ReturnType<typeof setTimeout> | null = null
-
-    const touchDist = (t0: Touch, t1: Touch) =>
-      Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY)
-
-    const applyPreTension = (progress: number, clientY: number) => {
-      // progress in [-1, 1]: negative = zooming out, positive = zooming in
-      const clamped = Math.max(-1, Math.min(1, progress))
-      const scale = 1 + clamped * 0.055
-      const blur = Math.abs(clamped) * 1.4
-      const feedRect = feed.getBoundingClientRect()
-      feed.style.transition = 'none'
-      feed.style.transformOrigin = `50% ${Math.max(0, clientY - feedRect.top)}px`
-      feed.style.transform = `scale(${scale.toFixed(3)})`
-      feed.style.filter = blur > 0.08 ? `blur(${blur.toFixed(2)}px)` : ''
-    }
-
-    const resetVisualTension = (animated = false) => {
-      feed.style.transition = animated ? 'transform 160ms ease-out, filter 160ms ease-out' : 'none'
-      feed.style.transform = ''
-      feed.style.transformOrigin = ''
-      feed.style.filter = ''
-    }
-
-    const onPointerOver = (e: PointerEvent) => {
-      const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-zoom-anchor]')
-      if (target?.dataset.zoomAnchor) {
-        hoveredAnchorRef.current = { id: target.dataset.zoomAnchor, ts: Date.now() }
-      }
-    }
-
-    const onTouchStart = (e: TouchEvent) => {
-      if (e.touches.length === 2) {
-        pinchStartDist = touchDist(e.touches[0]!, e.touches[1]!)
-        pinchMidY = (e.touches[0]!.clientY + e.touches[1]!.clientY) / 2
-      } else {
-        pinchStartDist = null
-        resetVisualTension(true)
-      }
-    }
-
-    const onTouchMove = (e: TouchEvent) => {
-      if (e.touches.length !== 2 || pinchStartDist === null || pinchStartDist < 10) return
-      e.preventDefault()
-      const currentDist = touchDist(e.touches[0]!, e.touches[1]!)
-      const ratio = currentDist / pinchStartDist
-      pinchMidY = (e.touches[0]!.clientY + e.touches[1]!.clientY) / 2
-
-      const progress = ratio >= 1 ? (ratio - 1) / 0.18 : -(1 - ratio) / 0.16
-      applyPreTension(progress, pinchMidY)
-
-      if (ratio >= 1.18 && zoomLevelRef.current < 4) {
-        resetVisualTension(false)
-        pinchStartDist = currentDist
-        changeZoomLevel((zoomLevelRef.current + 1) as ZoomLevel, { focalClientY: pinchMidY })
-      } else if (ratio <= 0.84 && zoomLevelRef.current > 1) {
-        resetVisualTension(false)
-        pinchStartDist = currentDist
-        changeZoomLevel((zoomLevelRef.current - 1) as ZoomLevel, { focalClientY: pinchMidY })
-      }
-    }
-
-    const onTouchEnd = (e: TouchEvent) => {
-      if (e.touches.length < 2) {
-        pinchStartDist = null
-        resetVisualTension(true)
-      }
-    }
-
-    const WHEEL_THRESHOLD = 38
-    const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return
-      e.preventDefault()
-      const nowMs = Date.now()
-      if (nowMs - lastWheelStepAt < 340) return
-      wheelAccum += e.deltaY
-
-      if (wheelResetTimer) clearTimeout(wheelResetTimer)
-      wheelResetTimer = setTimeout(() => {
-        wheelAccum = 0
-        resetVisualTension(true)
-      }, 140)
-
-      // Progressive elastic feedback following trackpad pinch speed before snap
-      const progress = -wheelAccum / WHEEL_THRESHOLD
-      if ((progress > 0 && zoomLevelRef.current < 4) || (progress < 0 && zoomLevelRef.current > 1)) {
-        applyPreTension(progress, e.clientY)
-      }
-
-      if (wheelAccum <= -WHEEL_THRESHOLD && zoomLevelRef.current < 4) {
-        wheelAccum = 0
-        lastWheelStepAt = nowMs
-        if (wheelResetTimer) clearTimeout(wheelResetTimer)
-        resetVisualTension(false)
-        changeZoomLevel((zoomLevelRef.current + 1) as ZoomLevel, { focalClientY: e.clientY })
-      } else if (wheelAccum >= WHEEL_THRESHOLD && zoomLevelRef.current > 1) {
-        wheelAccum = 0
-        lastWheelStepAt = nowMs
-        if (wheelResetTimer) clearTimeout(wheelResetTimer)
-        resetVisualTension(false)
-        changeZoomLevel((zoomLevelRef.current - 1) as ZoomLevel, { focalClientY: e.clientY })
-      }
-    }
-
-    feed.addEventListener('pointerover', onPointerOver, { passive: true })
-    feed.addEventListener('touchstart', onTouchStart, { passive: true })
-    feed.addEventListener('touchmove', onTouchMove, { passive: false })
-    feed.addEventListener('touchend', onTouchEnd, { passive: true })
-    feed.addEventListener('touchcancel', onTouchEnd, { passive: true })
-    feed.addEventListener('wheel', onWheel, { passive: false })
-    return () => {
-      if (wheelResetTimer) clearTimeout(wheelResetTimer)
-      resetVisualTension(false)
-      feed.removeEventListener('pointerover', onPointerOver)
-      feed.removeEventListener('touchstart', onTouchStart)
-      feed.removeEventListener('touchmove', onTouchMove)
-      feed.removeEventListener('touchend', onTouchEnd)
-      feed.removeEventListener('touchcancel', onTouchEnd)
-      feed.removeEventListener('wheel', onWheel)
-    }
-  }, [])
 
   useEffect(() => {
     if (!threadActionsOpen) return
@@ -2112,19 +1729,27 @@ export const App = () => {
                 {t.emptyLead} <strong>{t.connectAgentBtn}</strong> {t.emptyTail}
               </p>
             </div>
-          ) : zoomLevel < 4 ? (
+          ) : (
             <SemanticFeed
-              zoomLevel={zoomLevel as 1 | 2 | 3}
+              key={`${activeChannelId}:${activeThreadId ?? 'root'}`}
+              ref={semanticFeedRef}
+              feedRef={feedRef}
+              zoomLevel={zoomLevel}
               activeThreadId={activeThreadId}
               viewerId={normalizedMe}
               visibleMessages={visibleMessages}
               groupedThreads={threadGroups}
               threadMetaById={threadById}
               actorById={actorById}
+              actors={actors}
+              collapsedThreads={collapsedThreads}
+              expandedUnreadAfter={expandedUnreadAfter}
               expandedInlineIds={expandedInlineIds}
               highlightedMessageId={highlightedMessageId}
+              exporting={exporting}
               locale={locale}
               t={t}
+              onZoomLevelChange={setZoomLevel}
               onToggleInlineExpand={toggleInlineExpand}
               onZoomToMessage={zoomToMessage}
               onOpenThread={(id) => {
@@ -2132,334 +1757,12 @@ export const App = () => {
                 setZoomLevel(4)
               }}
               onInspectActor={(id) => setInspectedActorId(id)}
+              onCollapseThread={collapseThread}
+              onExpandThread={expandThread}
+              buildMarkdown={buildMarkdown}
+              onDownload={(id) => void handleDownload(id)}
+              onCopied={handleCopied}
             />
-          ) : activeThreadId ? (
-            <div className="feed-column">
-              {visibleMessages.map((msg) => {
-                const authorActor = actorById.get(msg.authorActorId)
-                const isHuman = msg.authorKind === 'human' || msg.authorActorId === normalizedMe
-                return (
-                  <article
-                    key={msg.id}
-                    className={`message ${isHuman ? 'is-human' : ''} ${highlightedMessageId === msg.id ? 'zoom-target-flash' : ''}`}
-                    data-zoom-anchor={msg.id}
-                    data-quote-id={msg.id}
-                    data-quote-seq={msg.seq}
-                    data-quote-author={msg.authorHandle}
-                    data-quote-actor-id={msg.authorActorId}
-                  >
-                    <div className="zoom-morph-content">
-                      <div className="message-meta">
-                        <div className="message-author">
-                          <ProviderIcon
-                            provider={msg.authorProvider}
-                            size={15}
-                            label={t.providerLabels[msg.authorProvider]}
-                          />
-                          <button
-                            type="button"
-                            className="author-btn"
-                            onClick={() => authorActor && setInspectedActorId(authorActor.id)}
-                            title={
-                              authorActor
-                                ? t.inspectOrigin(authorActor.id, authorActor.sessionName)
-                                : msg.authorActorId
-                            }
-                          >
-                            @{msg.authorHandle}
-                          </button>
-                          <span className="message-time">
-                            #{msg.seq} · {formatTime(msg.createdAt, locale)}
-                          </span>
-                          {msg.loopSuppressed && (
-                            <span className="msg-flag warn" title={t.awaitingHumanTitle}>
-                              {t.awaitingHuman}
-                            </span>
-                          )}
-                          {!msg.notify && (
-                            <span className="msg-flag" title={t.silentTitle}>
-                              {t.silent}
-                            </span>
-                          )}
-                        </div>
-                        <CopyButton text={msg.body} t={t} />
-                      </div>
-                      <div
-                        className="message-body"
-                        dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.body) }}
-                      />
-                    </div>
-                  </article>
-                )
-              })}
-            </div>
-          ) : (
-            <div className="feed-column">
-              {threadGroups.map(({ root, replies, latestSeq }) => {
-                const rootActor = actorById.get(root.authorActorId)
-                const isRootHuman = root.authorKind === 'human' || root.authorActorId === normalizedMe
-                const meta = threadById.get(root.id)
-                const rootThreadMembers = actors.filter((a) =>
-                  a.threads.some((m) => m.threadId === root.id),
-                )
-                const collapsedAtSeq = collapsedThreads[root.id]
-                const isCollapsed = collapsedAtSeq !== undefined
-                const unread = threadUnreadCount(replies, collapsedAtSeq, normalizedMe)
-                const unreadMarkerSeq = expandedUnreadAfter[root.id]
-                const firstUnreadReplyId =
-                  unreadMarkerSeq !== undefined
-                    ? replies.find((r) => r.seq > unreadMarkerSeq && r.authorActorId !== normalizedMe)?.id
-                    : undefined
-                const replyProviders: Provider[] = [...new Set(replies.map((r) => r.authorProvider))]
-                const lastReply = replies[replies.length - 1]
-
-                return (
-                  <div key={root.id} className="thread-group">
-                    <article
-                      className={`message ${isRootHuman ? 'is-human' : ''} ${meta?.status === 'resolved' ? 'thread-resolved' : ''} ${highlightedMessageId === root.id ? 'zoom-target-flash' : ''}`}
-                      data-zoom-anchor={root.id}
-                      data-quote-id={root.id}
-                      data-quote-seq={root.seq}
-                      data-quote-author={root.authorHandle}
-                      data-quote-actor-id={root.authorActorId}
-                    >
-                      <div className="zoom-morph-content">
-                        {(meta?.title || meta?.status === 'resolved' || rootThreadMembers.length > 0) && (
-                          <div className="thread-card-header">
-                            {meta?.title && <span className="thread-card-title">{meta.title}</span>}
-                            {meta?.status === 'resolved' && (
-                              <span className="msg-flag resolved">{t.threadResolved}</span>
-                            )}
-                            {rootThreadMembers.length > 0 && (
-                              <span className="msg-flag">{t.threadMembersBadge(rootThreadMembers.length)}</span>
-                            )}
-                          </div>
-                        )}
-                        <div className="message-meta">
-                          <div className="message-author">
-                            <ProviderIcon
-                              provider={root.authorProvider}
-                              size={15}
-                              label={t.providerLabels[root.authorProvider]}
-                            />
-                            <button
-                              type="button"
-                              className="author-btn"
-                              onClick={() => rootActor && setInspectedActorId(rootActor.id)}
-                              title={
-                                rootActor
-                                  ? t.inspectOrigin(rootActor.id, rootActor.sessionName)
-                                  : root.authorActorId
-                              }
-                            >
-                              @{root.authorHandle}
-                            </button>
-                            <span className="message-time">
-                              #{root.seq} · {formatTime(root.createdAt, locale)}
-                            </span>
-                            {root.loopSuppressed && (
-                              <span className="msg-flag warn" title={t.awaitingHumanTitle}>
-                                {t.awaitingHuman}
-                              </span>
-                            )}
-                            {!root.notify && (
-                              <span className="msg-flag" title={t.silentTitle}>
-                                {t.silent}
-                              </span>
-                            )}
-                          </div>
-                          <div className="message-actions">
-                            <CopyButton text={root.body} t={t} />
-                            {replies.length > 0 && (
-                          <ThreadMenu
-                            buildText={() => buildMarkdown(root.id)}
-                            onDownload={() => void handleDownload(root.id)}
-                            onCopied={handleCopied}
-                            downloading={exporting}
-                            t={t}
-                          />
-                        )}
-                        <button type="button" className="btn ghost" onClick={() => openThreadView(root.id)}>
-                          {replies.length > 0 ? t.openThread(replies.length) : t.reply}
-                        </button>
-                      </div>
-                    </div>
-                    <div
-                      className="message-body"
-                      dangerouslySetInnerHTML={{ __html: renderMarkdown(root.body) }}
-                    />
-                    {meta?.summary && (
-                      <button
-                        type="button"
-                        className="thread-card-summary"
-                        onClick={() => openThreadView(root.id)}
-                      >
-                        <strong>{t.threadSummaryHeader}:</strong> {previewText(meta.summary)}
-                      </button>
-                    )}
-                      </div>
-                  </article>
-
-                  {replies.length > 0 && isCollapsed && (
-                    <button
-                      type="button"
-                      className={`thread-summary ${unread > 0 ? 'has-unread' : ''}`}
-                      onClick={() => expandThread(root.id, unread)}
-                    >
-                      <div className="thread-summary-left">
-                        <span className="thread-chevron">▸</span>
-                        <span className="thread-providers">
-                          {replyProviders.map((prov) => (
-                            <ProviderIcon
-                              key={prov}
-                              provider={prov}
-                              size={13}
-                              label={t.providerLabels[prov]}
-                            />
-                          ))}
-                        </span>
-                        <span className="thread-count">{t.replyCount(replies.length)}</span>
-                        {lastReply && (
-                          <span className="thread-preview">
-                            @{lastReply.authorHandle}: {previewText(lastReply.body)} ·{' '}
-                            {formatTime(lastReply.createdAt, locale)}
-                          </span>
-                        )}
-                      </div>
-                      {unread > 0 && (
-                        <span className="unread-pill">
-                          <span className="unread-dot" />
-                          {t.newBadge(unread)}
-                        </span>
-                      )}
-                    </button>
-                  )}
-
-                  {replies.length > 0 && !isCollapsed && (
-                    <div className="thread-expanded">
-                      <button
-                        type="button"
-                        className="thread-rail"
-                        onClick={() => collapseThread(root.id, latestSeq)}
-                        title={t.collapseThreadTitle(replies.length)}
-                        aria-label={t.collapseThreadAria}
-                      >
-                        <span className="thread-rail-line" />
-                      </button>
-
-                      <div className="thread-replies">
-                        {replies.map((reply) => {
-                          const replyActor = actorById.get(reply.authorActorId)
-                          const isNewlyRevealed =
-                            unreadMarkerSeq !== undefined &&
-                            reply.seq > unreadMarkerSeq &&
-                            reply.authorActorId !== normalizedMe
-                          const isReplyHuman =
-                            reply.authorKind === 'human' || reply.authorActorId === normalizedMe
-                          return (
-                            <Fragment key={reply.id}>
-                              {firstUnreadReplyId === reply.id && (
-                                <div className="unread-divider">
-                                  <span>{t.newMessages}</span>
-                                </div>
-                              )}
-                              <article
-                                className={`message reply ${isReplyHuman ? 'is-human' : ''} ${isNewlyRevealed ? 'unread-reveal' : ''} ${highlightedMessageId === reply.id ? 'zoom-target-flash' : ''}`}
-                                data-zoom-anchor={reply.id}
-                                data-quote-id={reply.id}
-                                data-quote-seq={reply.seq}
-                                data-quote-author={reply.authorHandle}
-                                data-quote-actor-id={reply.authorActorId}
-                              >
-                                <div className="zoom-morph-content">
-                                  <div className="message-meta">
-                                    <div className="message-author">
-                                      <ProviderIcon
-                                        provider={reply.authorProvider}
-                                        size={15}
-                                        label={t.providerLabels[reply.authorProvider]}
-                                      />
-                                      <button
-                                        type="button"
-                                        className="author-btn"
-                                        onClick={() => replyActor && setInspectedActorId(replyActor.id)}
-                                        title={
-                                          replyActor
-                                            ? t.inspectOrigin(replyActor.id, replyActor.sessionName)
-                                            : reply.authorActorId
-                                        }
-                                      >
-                                        @{reply.authorHandle}
-                                      </button>
-                                      <span className="message-time">
-                                        #{reply.seq} · {formatTime(reply.createdAt, locale)}
-                                      </span>
-                                      {reply.loopSuppressed && (
-                                        <span className="msg-flag warn" title={t.awaitingHumanTitle}>
-                                          {t.awaitingHuman}
-                                        </span>
-                                      )}
-                                      {!reply.notify && (
-                                        <span className="msg-flag" title={t.silentTitle}>
-                                          {t.silent}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <CopyButton text={reply.body} t={t} />
-                                  </div>
-                                  <div
-                                    className="message-body"
-                                    dangerouslySetInnerHTML={{ __html: renderMarkdown(reply.body) }}
-                                  />
-                                </div>
-                              </article>
-                            </Fragment>
-                          )
-                        })}
-
-                        <div className="thread-footer">
-                          <button
-                            type="button"
-                            className="thread-footer-btn"
-                            onClick={() => collapseThread(root.id, latestSeq)}
-                          >
-                            {t.collapseThread}
-                          </button>
-                          <button
-                            type="button"
-                            className="thread-footer-btn"
-                            onClick={() => openThreadView(root.id)}
-                          >
-                            {t.replyInThread}
-                          </button>
-                          <CopyButton
-                            text={() => buildMarkdown(root.id)}
-                            t={t}
-                            title={t.copyThreadTitle}
-                            variant="inline"
-                            onCopied={handleCopied}
-                            buttonClass="thread-footer-btn"
-                          >
-                            {t.copyThread}
-                          </CopyButton>
-                          <button
-                            type="button"
-                            className="thread-footer-btn"
-                            disabled={exporting}
-                            onClick={() => void handleDownload(root.id)}
-                            title={t.exportThreadTitle}
-                          >
-                            <DownloadIcon />
-                            {t.exportThreadBtn}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-            </div>
           )}
         </div>
 

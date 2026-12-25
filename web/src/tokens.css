@@ -9,6 +9,7 @@
   --text-muted: #98a1b3;
   --text-faint: #677085;
   --accent: #7c9cff;
+  --accent-rgb: 124, 156, 255;
   --accent-soft: rgba(124, 156, 255, 0.14);
   --mention-bg: rgba(124, 156, 255, 0.16);
   --mention-text: #a5bcff;
@@ -43,6 +44,7 @@
     --text-muted: #566074;
     --text-faint: #848ea3;
     --accent: #3b63f6;
+    --accent-rgb: 59, 99, 246;
     --accent-soft: rgba(59, 99, 246, 0.1);
     --mention-bg: rgba(59, 99, 246, 0.12);
     --mention-text: #274bdb;
@@ -73,6 +75,7 @@
   --text-muted: #566074;
   --text-faint: #848ea3;
   --accent: #3b63f6;
+  --accent-rgb: 59, 99, 246;
   --accent-soft: rgba(59, 99, 246, 0.1);
   --mention-bg: rgba(59, 99, 246, 0.12);
   --mention-text: #274bdb;
