@@ -3120,7 +3120,11 @@ html.tauri-mac .topbar {
 
 .sz-stage.is-morphing .sz-bubble {
   transition: none;
-  will-change: width, height, border-radius, background-color, border-color;
+}
+
+.sz-stage.is-morphing .zoom-inline-expanded,
+.sz-stage.is-morphing .unread-divider {
+  display: none;
 }
 
 /* Resting widths & human styling per settled level */
@@ -3174,7 +3178,6 @@ html.tauri-mac .topbar {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  will-change: opacity, filter;
 }
 
 .sz-msg-row.is-human .sz-layer {

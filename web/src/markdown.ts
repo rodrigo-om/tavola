@@ -50,14 +50,20 @@ const markdown = new Marked({
   },
 })
 
+const MARKDOWN_CACHE_LIMIT = 1500
+const markdownCache = new Map<string, string>()
+
 /**
  * Renders untrusted Markdown safely by escaping raw HTML before parsing, restricting link/image
  * URL schemes to safe protocols, and highlighting `@handle` mentions outside code blocks.
  */
 export const renderMarkdown = (raw: string): string => {
+  const cached = markdownCache.get(raw)
+  if (cached !== undefined) return cached
+
   const html = markdown.parse(raw) as string
   const parts = html.split(/(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>|<[^>]+>)/g)
-  return parts
+  const rendered = parts
     .map((part) => {
       if (part.startsWith('<')) return part
       return part.replace(
@@ -66,4 +72,11 @@ export const renderMarkdown = (raw: string): string => {
       )
     })
     .join('')
+
+  if (markdownCache.size >= MARKDOWN_CACHE_LIMIT) {
+    const oldestKey = markdownCache.keys().next().value
+    if (oldestKey !== undefined) markdownCache.delete(oldestKey)
+  }
+  markdownCache.set(raw, rendered)
+  return rendered
 }

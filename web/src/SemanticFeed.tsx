@@ -7,7 +7,6 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
 } from 'react'
 import { threadUnreadCount, type ThreadGroup } from '../../shared/threads.ts'
 import type { Actor, Message, Provider, ThreadMeta, ZoomLevel } from '../../shared/types.ts'
@@ -72,17 +71,51 @@ type BubbleMetrics = {
   h2: number
 }
 
-type GroupMetrics = {
+type CachedRow = {
+  id: string
+  groupId: string
+  rowEl: HTMLElement
+  bubble: HTMLElement
+  l4: HTMLElement
+  l3: HTMLElement
+  l2: HTMLElement
+  side: HTMLElement | null
+  isHuman: boolean
+  m: BubbleMetrics
+  wasVisible: boolean
+  everVisible: boolean
+}
+
+type CachedGroup = {
+  id: string
+  groupEl: HTMLElement
+  headerEl: HTMLElement | null
+  outcomeEl: HTMLElement | null
+  msgsWrap: HTMLElement | null
+  chromes: HTMLElement[]
+  isThread: boolean
+  hasTitle: boolean
   headH: number
   outcomeH: number
   chromeH: number
+  wasCardLike: boolean
 }
 
 type AnchorState = {
   msgId: string
   groupId: string
+  rowIndex: number
+  rowEl: HTMLElement | null
+  groupEl: HTMLElement | null
   targetTop: number
   pinnedToBottom: boolean
+}
+
+type MorphSessionEnv = {
+  reduced: boolean
+  dark: boolean
+  accentRgb: [number, number, number]
+  feedHeight: number
 }
 
 type UnifiedGroup =
@@ -208,9 +241,8 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
   ref,
 ) {
   const stageRef = useRef<HTMLDivElement | null>(null)
-  const [isMorphing, setIsMorphing] = useState(false)
 
-  // Live continuous physics state (never triggers React renders per frame!)
+  // Live continuous physics state (zero React renders during morph!)
   const currentZoomRef = useRef<number>(zoomLevel)
   const targetZoomRef = useRef<number>(zoomLevel)
   const velocityRef = useRef<number>(0)
@@ -225,9 +257,15 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
   const onZoomLevelChangeRef = useRef(onZoomLevelChange)
   onZoomLevelChangeRef.current = onZoomLevelChange
 
-  // Cached measured box dimensions (computed synchronously right when a morph begins)
-  const bubbleMetricsRef = useRef<Map<string, BubbleMetrics>>(new Map())
-  const groupMetricsRef = useRef<Map<string, GroupMetrics>>(new Map())
+  // Direct DOM caches built once per morph session (zero querySelector/getComputedStyle per frame!)
+  const cachedRowsRef = useRef<CachedRow[]>([])
+  const cachedGroupsRef = useRef<CachedGroup[]>([])
+  const morphEnvRef = useRef<MorphSessionEnv>({
+    reduced: false,
+    dark: false,
+    accentRgb: [59, 99, 246],
+    feedHeight: 800,
+  })
 
   // Build unified persistent groups for both channel view and thread view.
   const unifiedGroups = useMemo<UnifiedGroup[]>(() => {
@@ -335,65 +373,69 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
     if (!stage) return
     stage.classList.remove('is-morphing', 'is-measuring')
 
-    for (const groupEl of stage.querySelectorAll<HTMLElement>('.sz-group')) {
-      groupEl.classList.remove('is-card-like')
-      groupEl.style.borderColor = ''
-      groupEl.style.backgroundColor = ''
-      const header = groupEl.querySelector<HTMLElement>(':scope > .sz-group-header')
-      if (header) {
-        header.style.height = ''
-        header.style.opacity = ''
-      }
-      const outcome = groupEl.querySelector<HTMLElement>(':scope > .sz-group-outcome')
-      if (outcome) {
-        outcome.style.height = ''
-        outcome.style.opacity = ''
-      }
-      const msgsWrap = groupEl.querySelector<HTMLElement>(':scope > .sz-group-messages')
-      if (msgsWrap) {
-        msgsWrap.style.gap = ''
-        msgsWrap.style.padding = ''
-      }
-      for (const chrome of groupEl.querySelectorAll<HTMLElement>('.sz-full-chrome')) {
-        chrome.style.height = ''
-        chrome.style.opacity = ''
-        chrome.style.marginTop = ''
-        chrome.style.overflow = ''
-      }
-    }
-
-    for (const rowEl of stage.querySelectorAll<HTMLElement>('.sz-msg-row')) {
-      rowEl.style.height = ''
-      rowEl.style.opacity = ''
-      rowEl.style.overflow = ''
-      const bubble = rowEl.querySelector<HTMLElement>(':scope > .sz-bubble')
-      if (bubble) {
-        bubble.style.width = ''
-        bubble.style.height = ''
-        bubble.style.borderRadius = ''
-        bubble.style.backgroundColor = ''
-        bubble.style.borderColor = ''
-        for (const layer of bubble.querySelectorAll<HTMLElement>(':scope > .sz-layer')) {
-          layer.style.opacity = ''
-          layer.style.filter = ''
-          layer.style.visibility = ''
-          layer.style.position = ''
-          layer.style.pointerEvents = ''
-          layer.style.color = ''
+    const groups = cachedGroupsRef.current
+    if (groups.length > 0) {
+      for (const g of groups) {
+        g.groupEl.classList.remove('is-card-like')
+        g.groupEl.style.borderColor = ''
+        if (g.headerEl) {
+          g.headerEl.style.height = ''
+          g.headerEl.style.opacity = ''
+        }
+        if (g.outcomeEl) {
+          g.outcomeEl.style.height = ''
+          g.outcomeEl.style.opacity = ''
+        }
+        if (g.msgsWrap) {
+          g.msgsWrap.style.gap = ''
+          g.msgsWrap.style.padding = ''
+        }
+        for (const chrome of g.chromes) {
+          chrome.style.height = ''
+          chrome.style.opacity = ''
+          chrome.style.marginTop = ''
+          chrome.style.overflow = ''
         }
       }
-      const side = rowEl.querySelector<HTMLElement>(':scope > .sz-side-meta')
-      if (side) {
-        side.style.opacity = ''
-        side.style.display = ''
+      cachedGroupsRef.current = []
+    }
+
+    const rows = cachedRowsRef.current
+    if (rows.length > 0) {
+      for (const r of rows) {
+        r.rowEl.style.height = ''
+        r.rowEl.style.opacity = ''
+        r.rowEl.style.overflow = ''
+        if (r.everVisible) {
+          r.bubble.style.width = ''
+          r.bubble.style.height = ''
+          r.bubble.style.borderRadius = ''
+          r.bubble.style.backgroundColor = ''
+          r.bubble.style.borderColor = ''
+          for (const layer of [r.l4, r.l3, r.l2]) {
+            layer.style.opacity = ''
+            layer.style.filter = ''
+            layer.style.visibility = ''
+            layer.style.position = ''
+            layer.style.pointerEvents = ''
+            layer.style.color = ''
+          }
+          if (r.side) {
+            r.side.style.opacity = ''
+            r.side.style.display = ''
+          }
+        }
       }
+      cachedRowsRef.current = []
     }
   }, [])
 
-  // Measure every bubble's exact natural width/height for Level 4, 3, and 2 in ONE batched pass!
-  const measureMetrics = useCallback(() => {
+  // Build DOM cache + measure every bubble & group in ONE pure read-only pass (zero layout thrashing!)
+  const prepareMorphCache = useCallback(() => {
     const stage = stageRef.current
-    if (!stage) return
+    const feed = feedRef.current
+    if (!stage || !feed) return
+
     const colW = stage.clientWidth || 920
     const isMobile = typeof window !== 'undefined' && window.innerWidth <= 780
 
@@ -403,6 +445,13 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
     const maxHuman3 = isMobile ? Math.round(colW * 0.90) : Math.min(700, Math.round(colW * 0.74))
     const maxScan = isMobile ? Math.round(colW * 0.88) : Math.min(780, Math.round(colW * 0.82))
 
+    morphEnvRef.current = {
+      reduced: prefersReducedMotion(),
+      dark: isDarkThemeActive(),
+      accentRgb: parseAccentRgb(),
+      feedHeight: feed.clientHeight || 800,
+    }
+
     stage.style.setProperty('--sz-w4-agent', `${maxAgent4}px`)
     stage.style.setProperty('--sz-w4-human', `${maxHuman4}px`)
     stage.style.setProperty('--sz-w3-agent', `${maxAgent3}px`)
@@ -411,8 +460,8 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
 
     stage.classList.add('is-measuring')
 
-    const nextBubbleMetrics = new Map<string, BubbleMetrics>()
-    const nextGroupMetrics = new Map<string, GroupMetrics>()
+    const rows: CachedRow[] = []
+    const groups: CachedGroup[] = []
 
     for (const rowEl of stage.querySelectorAll<HTMLElement>('.sz-msg-row')) {
       const id = rowEl.dataset.zoomAnchor
@@ -423,6 +472,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
       const l3 = bubble.querySelector<HTMLElement>(':scope > .sz-layer-3')
       const l2 = bubble.querySelector<HTMLElement>(':scope > .sz-layer-2')
       if (!l4 || !l3 || !l2) continue
+      const side = rowEl.querySelector<HTMLElement>(':scope > .sz-side-meta')
 
       const isHuman = rowEl.classList.contains('is-human')
       const w4 = Math.max(80, Math.min(isHuman ? maxHuman4 : maxAgent4, Math.ceil(l4.offsetWidth) + 2))
@@ -432,29 +482,56 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
       const w2 = Math.max(72, Math.min(maxScan, Math.ceil(l2.offsetWidth) + 4))
       const h2 = Math.max(28, Math.ceil(l2.offsetHeight) + 2)
 
-      nextBubbleMetrics.set(id, { w4, h4, w3, h3, w2, h2 })
+      rows.push({
+        id,
+        groupId: msgToGroupIdRef.current.get(id) ?? '',
+        rowEl,
+        bubble,
+        l4,
+        l3,
+        l2,
+        side,
+        isHuman,
+        m: { w4, h4, w3, h3, w2, h2 },
+        wasVisible: false,
+        everVisible: false,
+      })
     }
 
     for (const groupEl of stage.querySelectorAll<HTMLElement>('.sz-group')) {
       const gid = groupEl.dataset.groupId
       if (!gid) continue
-      const headInner = groupEl.querySelector<HTMLElement>(':scope > .sz-group-header > .sz-group-header-inner')
-      const outInner = groupEl.querySelector<HTMLElement>(':scope > .sz-group-outcome > .sz-group-outcome-inner')
+      const headerEl = groupEl.querySelector<HTMLElement>(':scope > .sz-group-header')
+      const headInner = headerEl?.querySelector<HTMLElement>(':scope > .sz-group-header-inner')
+      const outcomeEl = groupEl.querySelector<HTMLElement>(':scope > .sz-group-outcome')
+      const outInner = outcomeEl?.querySelector<HTMLElement>(':scope > .sz-group-outcome-inner')
+      const msgsWrap = groupEl.querySelector<HTMLElement>(':scope > .sz-group-messages')
+      const chromes = [...groupEl.querySelectorAll<HTMLElement>('.sz-full-chrome')]
       const chromeInner = groupEl.querySelector<HTMLElement>('.sz-full-chrome-inner')
-      nextGroupMetrics.set(gid, {
+
+      groups.push({
+        id: gid,
+        groupEl,
+        headerEl,
+        outcomeEl,
+        msgsWrap,
+        chromes,
+        isThread: groupEl.dataset.groupKind === 'thread',
+        hasTitle: groupEl.dataset.hasTitle === '1',
         headH: headInner ? Math.ceil(headInner.offsetHeight) : 0,
         outcomeH: outInner ? Math.ceil(outInner.offsetHeight) : 0,
         chromeH: chromeInner ? Math.ceil(chromeInner.offsetHeight) : 0,
+        wasCardLike: false,
       })
     }
 
     stage.classList.remove('is-measuring')
 
-    bubbleMetricsRef.current = nextBubbleMetrics
-    groupMetricsRef.current = nextGroupMetrics
-  }, [])
+    cachedRowsRef.current = rows
+    cachedGroupsRef.current = groups
+  }, [feedRef])
 
-  // Capture focal anchor right before a pinch or button transition begins.
+  // Capture focal anchor right before a pinch or button transition begins (pure read pass!).
   const captureAnchor = useCallback(
     (opts?: { anchorId?: string; focalClientY?: number }) => {
       const feed = feedRef.current
@@ -468,15 +545,31 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
         !hasExplicitY &&
         feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48
 
+      const rows = cachedRowsRef.current
       if (pinnedToBottom) {
-        anchorRef.current = { msgId: '', groupId: '', targetTop: 0, pinnedToBottom: true }
+        const lastIdx = Math.max(0, rows.length - 1)
+        const lastRow = rows[lastIdx]
+        anchorRef.current = {
+          msgId: lastRow?.id ?? '',
+          groupId: lastRow?.groupId ?? '',
+          rowIndex: lastIdx,
+          rowEl: lastRow?.rowEl ?? null,
+          groupEl: null,
+          targetTop: feedRect.height - 60,
+          pinnedToBottom: true,
+        }
         return
       }
 
       const z = currentZoomRef.current
       let chosenMsgId = opts?.anchorId ?? ''
 
-      if (!chosenMsgId && !hasExplicitY && hoveredMsgRef.current && Date.now() - hoveredMsgRef.current.ts < 8000) {
+      if (
+        !chosenMsgId &&
+        !hasExplicitY &&
+        hoveredMsgRef.current &&
+        Date.now() - hoveredMsgRef.current.ts < 8000
+      ) {
         chosenMsgId = hoveredMsgRef.current.id
       }
 
@@ -484,16 +577,15 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
 
       if (!chosenMsgId) {
         if (z < 1.35) {
-          // Near Map level: find the closest topic card to refY
           let bestGroup: HTMLElement | null = null
           let bestDist = Infinity
-          for (const g of stage.querySelectorAll<HTMLElement>('.sz-group')) {
-            const r = g.getBoundingClientRect()
+          for (const g of cachedGroupsRef.current) {
+            const r = g.groupEl.getBoundingClientRect()
             if (r.height < 2) continue
             const dist = Math.abs(r.top + r.height * 0.5 - refY)
             if (dist < bestDist) {
               bestDist = dist
-              bestGroup = g
+              bestGroup = g.groupEl
             }
           }
           if (bestGroup?.dataset.leadMsgId) {
@@ -502,19 +594,17 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
         } else {
           let bestId = ''
           let bestDist = Infinity
-          for (const row of stage.querySelectorAll<HTMLElement>('.sz-msg-row')) {
-            const id = row.dataset.zoomAnchor
-            if (!id) continue
-            const r = row.getBoundingClientRect()
+          for (const row of rows) {
+            const r = row.rowEl.getBoundingClientRect()
             if (r.height < 2) continue
             if (hasExplicitY && r.top <= refY && r.bottom >= refY) {
-              bestId = id
+              bestId = row.id
               break
             }
             const dist = Math.abs(r.top + r.height * 0.5 - refY)
             if (dist < bestDist) {
               bestDist = dist
-              bestId = id
+              bestId = row.id
             }
           }
           chosenMsgId = bestId
@@ -526,17 +616,16 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
         return
       }
 
-      const groupId = msgToGroupIdRef.current.get(chosenMsgId) ?? ''
-      const escapedMsg =
-        typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(chosenMsgId) : chosenMsgId
-      const escapedGrp =
-        groupId && typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(groupId) : groupId
+      const rowIndex = Math.max(
+        0,
+        rows.findIndex((r) => r.id === chosenMsgId),
+      )
+      const cachedRow = rows[rowIndex]
+      const groupId = cachedRow?.groupId ?? msgToGroupIdRef.current.get(chosenMsgId) ?? ''
+      const cachedGroup = cachedGroupsRef.current.find((g) => g.id === groupId)
 
-      const rowEl = stage.querySelector<HTMLElement>(`.sz-msg-row[data-zoom-anchor="${escapedMsg}"]`)
-      const groupEl = escapedGrp
-        ? stage.querySelector<HTMLElement>(`.sz-group[data-group-id="${escapedGrp}"]`)
-        : null
-
+      const rowEl = cachedRow?.rowEl ?? null
+      const groupEl = cachedGroup?.groupEl ?? null
       const targetEl = z < 1.35 && groupEl ? groupEl : rowEl ?? groupEl
       if (!targetEl) {
         anchorRef.current = null
@@ -552,6 +641,9 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
       anchorRef.current = {
         msgId: chosenMsgId,
         groupId,
+        rowIndex,
+        rowEl,
+        groupEl,
         targetTop: clampedTop,
         pinnedToBottom: false,
       }
@@ -559,202 +651,203 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
     [feedRef],
   )
 
-  // Apply one continuous frame of Variation A (True-Box Blur) directly to DOM!
+  // Apply one continuous frame of Variation A (True-Box Blur) with ZERO layout thrashing!
   const renderContinuousFrame = useCallback(
     (z: number) => {
       const feed = feedRef.current
-      const stage = stageRef.current
-      if (!feed || !stage) return
+      if (!feed) return
 
-      const feedRect = feed.getBoundingClientRect()
-      const reduced = prefersReducedMotion()
-      const dark = isDarkThemeActive()
-      const [ar, ag, ab] = parseAccentRgb()
-      const maxBlur = reduced ? 0 : 5.2
+      const env = morphEnvRef.current
+      const [ar, ag, ab] = env.accentRgb
+      const maxBlur = env.reduced ? 0 : 4.8
+      const rows = cachedRowsRef.current
+      const groups = cachedGroupsRef.current
+      const anchor = anchorRef.current
 
       // 1. Groups (topic headers bloom at 2.85 -> 2.05; Map card + outcome bloom at 1.85 -> 1.0)
       const headT = smoothstep(2.85, 2.05, z)
       const mapT = smoothstep(1.85, 1.0, z)
       const foldT = smoothstep(1.0, 1.85, z)
       const chromeT = smoothstep(3.15, 3.85, z)
+      const baseGap = lerp(6, 10, smoothstep(2, 4, z))
+      const effectiveGap = baseGap * foldT
+      const cardLike = mapT > 0.06
+      const borderPct = Math.round(mapT * 100)
+      const padStr =
+        mapT > 0.04
+          ? `${(lerp(0, 6, foldT)).toFixed(1)}px ${(lerp(0, 10, mapT)).toFixed(1)}px ${(lerp(0, 8, foldT)).toFixed(1)}px`
+          : '0px'
+      const gapStr = `${effectiveGap.toFixed(2)}px`
+      const chromeOpStr = chromeT.toFixed(3)
+      const chromeMtStr = `${(6 * chromeT).toFixed(2)}px`
+      const chromeOvStr = chromeT < 0.99 ? 'hidden' : ''
 
-      for (const groupEl of stage.querySelectorAll<HTMLElement>('.sz-group')) {
-        const gid = groupEl.dataset.groupId
-        if (!gid) continue
-        const gm = groupMetricsRef.current.get(gid)
-        if (!gm) continue
-
-        const isThread = groupEl.dataset.groupKind === 'thread'
-        const hasTitle = groupEl.dataset.hasTitle === '1'
-
-        // Show thread title header in TL;DR (3) if thread has explicit title; otherwise bloom in Scan/Map
-        const effectiveHeadT = isThread && hasTitle ? Math.max(headT, smoothstep(3.8, 3.15, z)) : headT
-        const headerEl = groupEl.querySelector<HTMLElement>(':scope > .sz-group-header')
-        if (headerEl) {
-          headerEl.style.height = `${(gm.headH * effectiveHeadT).toFixed(2)}px`
-          headerEl.style.opacity = `${effectiveHeadT.toFixed(3)}`
+      for (let gi = 0; gi < groups.length; gi += 1) {
+        const g = groups[gi]!
+        const effectiveHeadT =
+          g.isThread && g.hasTitle ? Math.max(headT, smoothstep(3.8, 3.15, z)) : headT
+        if (g.headerEl) {
+          g.headerEl.style.height = `${(g.headH * effectiveHeadT).toFixed(2)}px`
+          g.headerEl.style.opacity = effectiveHeadT.toFixed(3)
         }
-
-        groupEl.classList.toggle('is-card-like', mapT > 0.06)
-        if (mapT > 0.01) {
-          groupEl.style.borderColor = `color-mix(in srgb, var(--border) ${Math.round(mapT * 100)}%, transparent)`
-        } else {
-          groupEl.style.borderColor = 'transparent'
+        if (cardLike !== g.wasCardLike) {
+          g.groupEl.classList.toggle('is-card-like', cardLike)
+          g.wasCardLike = cardLike
         }
+        g.groupEl.style.borderColor =
+          mapT > 0.01 ? `color-mix(in srgb, var(--border) ${borderPct}%, transparent)` : 'transparent'
 
-        const outcomeEl = groupEl.querySelector<HTMLElement>(':scope > .sz-group-outcome')
-        if (outcomeEl && gm.outcomeH > 0) {
-          outcomeEl.style.height = `${(gm.outcomeH * mapT).toFixed(2)}px`
-          outcomeEl.style.opacity = `${mapT.toFixed(3)}`
+        if (g.outcomeEl && g.outcomeH > 0) {
+          g.outcomeEl.style.height = `${(g.outcomeH * mapT).toFixed(2)}px`
+          g.outcomeEl.style.opacity = mapT.toFixed(3)
         }
-
-        const msgsWrap = groupEl.querySelector<HTMLElement>(':scope > .sz-group-messages')
-        if (msgsWrap) {
-          const baseGap = lerp(6, 10, smoothstep(2, 4, z))
-          msgsWrap.style.gap = `${(baseGap * foldT).toFixed(2)}px`
-          msgsWrap.style.padding =
-            mapT > 0.04
-              ? `${(lerp(0, 6, foldT)).toFixed(1)}px ${(lerp(0, 10, mapT)).toFixed(1)}px ${(lerp(0, 8, foldT)).toFixed(1)}px`
-              : '0px'
+        if (g.msgsWrap) {
+          g.msgsWrap.style.gap = gapStr
+          g.msgsWrap.style.padding = padStr
         }
-
-        for (const chrome of groupEl.querySelectorAll<HTMLElement>('.sz-full-chrome')) {
-          chrome.style.height = `${(gm.chromeH * chromeT).toFixed(2)}px`
-          chrome.style.opacity = `${chromeT.toFixed(3)}`
-          chrome.style.marginTop = `${(6 * chromeT).toFixed(2)}px`
-          chrome.style.overflow = chromeT < 0.99 ? 'hidden' : ''
+        for (let ci = 0; ci < g.chromes.length; ci += 1) {
+          const chrome = g.chromes[ci]!
+          chrome.style.height = `${(g.chromeH * chromeT).toFixed(2)}px`
+          chrome.style.opacity = chromeOpStr
+          chrome.style.marginTop = chromeMtStr
+          chrome.style.overflow = chromeOvStr
         }
       }
 
-      // 2. Every persistent bubble morphs its true box (width, height, borderRadius, color) + dual-layer blur crossfade!
-      for (const rowEl of stage.querySelectorAll<HTMLElement>('.sz-msg-row')) {
-        const id = rowEl.dataset.zoomAnchor
-        if (!id) continue
-        const m = bubbleMetricsRef.current.get(id)
-        if (!m) continue
+      // 2. Pure-arithmetic visibility culling around the focal anchor (ZERO getBoundingClientRect calls!)
+      const isUpperBand = z >= 3
+      const tBand = isUpperBand ? clamp(z - 3, 0, 1) : clamp(z - 2, 0, 1)
+      const geoT = smoothstep(0, 1, tBand)
+      const op4 = isUpperBand ? smoothstep(0.16, 0.88, tBand) : 0
+      const op3 = isUpperBand ? 1 - smoothstep(0.12, 0.84, tBand) : smoothstep(0.20, 0.88, tBand)
+      const op2 = isUpperBand ? 0 : 1 - smoothstep(0.14, 0.80, tBand)
+      const sideOp = smoothstep(2.65, 2.1, z) * foldT
+      const pillStrength = 1 - smoothstep(2.05, 2.75, z)
+      const humanBgAlpha = lerp(env.dark ? 0.14 : 0.10, 1.0, pillStrength)
+      const humanBorderAlpha = lerp(0.30, 0.0, pillStrength)
+      const humanBgStr = `rgba(${ar}, ${ag}, ${ab}, ${humanBgAlpha.toFixed(3)})`
+      const humanBorderStr = `rgba(${ar}, ${ag}, ${ab}, ${humanBorderAlpha.toFixed(3)})`
+      const humanL2Color = pillStrength > 0.45 ? '#ffffff' : 'var(--text)'
+      const foldOpStr = foldT.toFixed(3)
+      const rowOvStr = foldT < 0.99 ? 'hidden' : 'visible'
 
-        const bubble = rowEl.querySelector<HTMLElement>(':scope > .sz-bubble')
-        if (!bubble) continue
-        const l4 = bubble.querySelector<HTMLElement>(':scope > .sz-layer-4')
-        const l3 = bubble.querySelector<HTMLElement>(':scope > .sz-layer-3')
-        const l2 = bubble.querySelector<HTMLElement>(':scope > .sz-layer-2')
-        if (!l4 || !l3 || !l2) continue
+      const blur4Str =
+        op4 > 0.008 && maxBlur > 0 && (1 - op4) * maxBlur > 0.08
+          ? `blur(${((1 - op4) * maxBlur).toFixed(2)}px)`
+          : 'none'
+      const blur3Str =
+        op3 > 0.008 && maxBlur > 0 && (1 - op3) * maxBlur > 0.08
+          ? `blur(${((1 - op3) * maxBlur).toFixed(2)}px)`
+          : 'none'
+      const blur2Str =
+        op2 > 0.008 && maxBlur > 0 && (1 - op2) * maxBlur > 0.08
+          ? `blur(${((1 - op2) * maxBlur).toFixed(2)}px)`
+          : 'none'
 
-        const isHuman = rowEl.classList.contains('is-human')
-        let w: number
-        let h: number
-        let radius: number
-        let op4 = 0
-        let op3 = 0
-        let op2 = 0
+      const visMargin = 360
+      const viewTop = -visMargin
+      const viewBottom = env.feedHeight + visMargin
+      const anchorIdx = anchor ? clamp(anchor.rowIndex, 0, Math.max(0, rows.length - 1)) : 0
+      const anchorY = anchor ? anchor.targetTop : env.feedHeight * 0.42
 
-        if (z >= 3) {
-          const t34 = clamp(z - 3, 0, 1)
-          const geoT = smoothstep(0, 1, t34)
-          w = lerp(m.w3, m.w4, geoT)
-          h = lerp(m.h3, m.h4, geoT)
-          radius = lerp(10, 10, geoT)
-          op4 = smoothstep(0.16, 0.88, t34)
-          op3 = 1 - smoothstep(0.12, 0.84, t34)
-        } else {
-          const t23 = clamp(z - 2, 0, 1)
-          const geoT = smoothstep(0, 1, t23)
-          w = lerp(m.w2, m.w3, geoT)
-          h = lerp(m.h2, m.h3, geoT)
-          radius = Math.min(lerp(18, 10, smoothstep(0, 0.55, geoT)), h * 0.5)
-          op3 = smoothstep(0.20, 0.88, t23)
-          op2 = 1 - smoothstep(0.14, 0.80, t23)
+      const rowHeights = new Float32Array(rows.length)
+      const rowVisible = new Uint8Array(rows.length)
+      for (let i = 0; i < rows.length; i += 1) {
+        const m = rows[i]!.m
+        rowHeights[i] = isUpperBand ? lerp(m.h3, m.h4, geoT) : lerp(m.h2, m.h3, geoT)
+      }
+
+      if (rows.length > 0) {
+        let yDown = anchorY
+        for (let i = anchorIdx; i < rows.length; i += 1) {
+          const effH = rowHeights[i]! * foldT
+          const bot = yDown + effH
+          if (bot >= viewTop && yDown <= viewBottom) rowVisible[i] = 1
+          yDown = bot + effectiveGap
+          if (yDown > viewBottom + 600) break
         }
+        let yUp = anchorY
+        for (let i = anchorIdx - 1; i >= 0; i -= 1) {
+          const effH = rowHeights[i]! * foldT
+          yUp -= effH + effectiveGap
+          const bot = yUp + effH
+          if (bot >= viewTop && yUp <= viewBottom) rowVisible[i] = 1
+          if (bot < viewTop - 600) break
+        }
+      }
 
-        // Apply row folding for Map (z < 1.85)
+      // 3. Pure write pass (ZERO DOM reads inside the loop!)
+      const applyLayer = (el: HTMLElement, op: number, blurStr: string) => {
+        const vis = op > 0.008
+        el.style.position = 'absolute'
+        el.style.visibility = vis ? 'visible' : 'hidden'
+        el.style.opacity = vis ? op.toFixed(3) : '0'
+        el.style.pointerEvents = op > 0.6 ? 'auto' : 'none'
+        el.style.filter = vis ? blurStr : 'none'
+      }
+
+      for (let i = 0; i < rows.length; i += 1) {
+        const r = rows[i]!
+        const h = rowHeights[i]!
         const effH = h * foldT
-        rowEl.style.height = `${effH.toFixed(2)}px`
-        rowEl.style.opacity = `${foldT.toFixed(3)}`
-        rowEl.style.overflow = foldT < 0.99 ? 'hidden' : 'visible'
+        r.rowEl.style.height = `${effH.toFixed(2)}px`
+        r.rowEl.style.opacity = foldOpStr
+        r.rowEl.style.overflow = rowOvStr
 
-        // True box geometry on the persistent bubble
-        bubble.style.width = `${w.toFixed(2)}px`
-        bubble.style.height = `${h.toFixed(2)}px`
-        bubble.style.borderRadius = `${radius.toFixed(2)}px`
-
-        // Smooth human pill (solid accent at Scan) <-> soft accent card (TL;DR & Full)
-        if (isHuman) {
-          const pillStrength = 1 - smoothstep(2.05, 2.75, z)
-          const bgAlpha = lerp(dark ? 0.14 : 0.10, 1.0, pillStrength)
-          const borderAlpha = lerp(0.30, 0.0, pillStrength)
-          bubble.style.backgroundColor = `rgba(${ar}, ${ag}, ${ab}, ${bgAlpha.toFixed(3)})`
-          bubble.style.borderColor = `rgba(${ar}, ${ag}, ${ab}, ${borderAlpha.toFixed(3)})`
-          l2.style.color = pillStrength > 0.45 ? '#ffffff' : 'var(--text)'
-        }
-
-        // Side meta fades in cleanly near Scan (z ~ 2)
-        const side = rowEl.querySelector<HTMLElement>(':scope > .sz-side-meta')
-        if (side) {
-          const sideOp = smoothstep(2.65, 2.1, z) * foldT
-          side.style.opacity = `${sideOp.toFixed(3)}`
-          side.style.display = sideOp > 0.02 ? 'inline-flex' : 'none'
-        }
-
-        // Viewport-cull expensive Gaussian blur to only bubbles near/inside viewport!
-        const rowRect = rowEl.getBoundingClientRect()
-        const nearViewport =
-          rowRect.bottom >= feedRect.top - 280 && rowRect.top <= feedRect.bottom + 280
-
-        const applyLayer = (el: HTMLElement, op: number) => {
-          const visible = op > 0.008
-          el.style.position = 'absolute'
-          el.style.visibility = visible ? 'visible' : 'hidden'
-          el.style.opacity = visible ? op.toFixed(3) : '0'
-          el.style.pointerEvents = op > 0.6 ? 'auto' : 'none'
-          if (visible && nearViewport && maxBlur > 0) {
-            const blur = (1 - op) * maxBlur
-            el.style.filter = blur > 0.08 ? `blur(${blur.toFixed(2)}px)` : 'none'
-          } else {
-            el.style.filter = 'none'
+        const isVis = rowVisible[i] === 1
+        if (!isVis) {
+          if (r.wasVisible) {
+            r.l4.style.filter = 'none'
+            r.l3.style.filter = 'none'
+            r.l2.style.filter = 'none'
+            r.wasVisible = false
           }
+          continue
         }
 
-        applyLayer(l4, op4)
-        applyLayer(l3, op3)
-        applyLayer(l2, op2)
+        r.wasVisible = true
+        r.everVisible = true
+        const m = r.m
+        const w = isUpperBand ? lerp(m.w3, m.w4, geoT) : lerp(m.w2, m.w3, geoT)
+        const radius = isUpperBand
+          ? 10
+          : Math.min(lerp(18, 10, smoothstep(0, 0.55, geoT)), h * 0.5)
+
+        r.bubble.style.width = `${w.toFixed(2)}px`
+        r.bubble.style.height = `${h.toFixed(2)}px`
+        r.bubble.style.borderRadius = `${radius.toFixed(2)}px`
+
+        if (r.isHuman) {
+          r.bubble.style.backgroundColor = humanBgStr
+          r.bubble.style.borderColor = humanBorderStr
+          r.l2.style.color = humanL2Color
+        }
+
+        if (r.side) {
+          r.side.style.opacity = sideOp.toFixed(3)
+          r.side.style.display = sideOp > 0.02 ? 'inline-flex' : 'none'
+        }
+
+        applyLayer(r.l4, op4, blur4Str)
+        applyLayer(r.l3, op3, blur3Str)
+        applyLayer(r.l2, op2, blur2Str)
       }
 
-      // 3. Per-frame synchronous scroll anchor lock (zero vertical drift!)
-      const anchor = anchorRef.current
+      // 4. SINGLE scroll anchor read at the very end of the frame (1 layout flush total!)
       if (anchor) {
         if (anchor.pinnedToBottom) {
           feed.scrollTop = feed.scrollHeight
         } else {
-          const escapedMsg =
-            anchor.msgId && typeof CSS !== 'undefined' && CSS.escape
-              ? CSS.escape(anchor.msgId)
-              : anchor.msgId
-          const escapedGrp =
-            anchor.groupId && typeof CSS !== 'undefined' && CSS.escape
-              ? CSS.escape(anchor.groupId)
-              : anchor.groupId
-          const rowEl = escapedMsg
-            ? stage.querySelector<HTMLElement>(`.sz-msg-row[data-zoom-anchor="${escapedMsg}"]`)
-            : null
-          const groupEl = escapedGrp
-            ? stage.querySelector<HTMLElement>(`.sz-group[data-group-id="${escapedGrp}"]`)
-            : null
-          const targetEl = z < 1.28 && groupEl ? groupEl : rowEl ?? groupEl
+          const targetEl = z < 1.28 && anchor.groupEl ? anchor.groupEl : anchor.rowEl ?? anchor.groupEl
           if (targetEl) {
-            const nowTop = targetEl.getBoundingClientRect().top - feedRect.top
+            const feedTop = feed.getBoundingClientRect().top
+            const nowTop = targetEl.getBoundingClientRect().top - feedTop
             const delta = nowTop - anchor.targetTop
             if (Math.abs(delta) > 0.25) {
               feed.scrollTop = Math.max(0, feed.scrollTop + delta)
             }
           }
         }
-      }
-
-      // 4. Keep topbar pill indicator synced with nearest integer level
-      const rounded = clamp(Math.round(z), 1, 4) as ZoomLevel
-      if (rounded !== reportedLevelRef.current) {
-        reportedLevelRef.current = rounded
-        onZoomLevelChangeRef.current(rounded)
       }
     },
     [feedRef],
@@ -763,13 +856,12 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
   const beginMorphIfNeeded = useCallback(
     (opts?: { anchorId?: string; focalClientY?: number }) => {
       if (isMorphingRef.current) return
-      measureMetrics()
+      prepareMorphCache()
       captureAnchor(opts)
       isMorphingRef.current = true
       stageRef.current?.classList.add('is-morphing')
-      setIsMorphing(true)
     },
-    [measureMetrics, captureAnchor],
+    [prepareMorphCache, captureAnchor],
   )
 
   const finishMorph = useCallback(
@@ -789,31 +881,16 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
       clearInlineMorphStyles()
       stageRef.current?.setAttribute('data-settled-zoom', String(settled))
 
-      // Re-verify exact anchor lock after releasing inline box dimensions back to native CSS
       const feed = feedRef.current
-      const stage = stageRef.current
-      if (feed && stage && anchor) {
+      if (feed && anchor) {
         if (anchor.pinnedToBottom) {
           feed.scrollTop = feed.scrollHeight
         } else {
-          const feedRect = feed.getBoundingClientRect()
-          const escapedMsg =
-            anchor.msgId && typeof CSS !== 'undefined' && CSS.escape
-              ? CSS.escape(anchor.msgId)
-              : anchor.msgId
-          const escapedGrp =
-            anchor.groupId && typeof CSS !== 'undefined' && CSS.escape
-              ? CSS.escape(anchor.groupId)
-              : anchor.groupId
-          const rowEl = escapedMsg
-            ? stage.querySelector<HTMLElement>(`.sz-msg-row[data-zoom-anchor="${escapedMsg}"]`)
-            : null
-          const groupEl = escapedGrp
-            ? stage.querySelector<HTMLElement>(`.sz-group[data-group-id="${escapedGrp}"]`)
-            : null
-          const targetEl = settled === 1 && groupEl ? groupEl : rowEl ?? groupEl
+          const targetEl =
+            settled === 1 && anchor.groupEl ? anchor.groupEl : anchor.rowEl ?? anchor.groupEl
           if (targetEl) {
-            const nowTop = targetEl.getBoundingClientRect().top - feedRect.top
+            const feedTop = feed.getBoundingClientRect().top
+            const nowTop = targetEl.getBoundingClientRect().top - feedTop
             const delta = nowTop - anchor.targetTop
             if (Math.abs(delta) > 0.5) {
               feed.scrollTop = Math.max(0, feed.scrollTop + delta)
@@ -827,7 +904,6 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
         reportedLevelRef.current = settled
         onZoomLevelChangeRef.current(settled)
       }
-      setIsMorphing(false)
     },
     [clearInlineMorphStyles, feedRef],
   )
@@ -843,15 +919,15 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
       let stillMoving = false
 
       if (isScrubbingRef.current) {
-        const follow = 1 - Math.exp(-26 * dt)
+        const follow = 1 - Math.exp(-28 * dt)
         const goal = clamp(rawGestureZoomRef.current, 1, 4)
         currentZoomRef.current = lerp(currentZoomRef.current, goal, follow)
         velocityRef.current = 0
-        stillMoving = Math.abs(currentZoomRef.current - goal) > 0.0006
+        stillMoving = Math.abs(currentZoomRef.current - goal) > 0.0008
       } else {
-        // Critically-damped organic spring (Variation A: zero harsh snap!)
-        const stiffness = 120
-        const damping = 21.5
+        // Smooth critically-damped spring (~380ms velvety settle, zero harsh snap)
+        const stiffness = 155
+        const damping = 24.5
         const force =
           -stiffness * (currentZoomRef.current - targetZoomRef.current) -
           damping * velocityRef.current
@@ -859,8 +935,8 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
         currentZoomRef.current += velocityRef.current * dt
 
         if (
-          Math.abs(currentZoomRef.current - targetZoomRef.current) < 0.001 &&
-          Math.abs(velocityRef.current) < 0.0025
+          Math.abs(currentZoomRef.current - targetZoomRef.current) < 0.002 &&
+          Math.abs(velocityRef.current) < 0.005
         ) {
           currentZoomRef.current = targetZoomRef.current
           velocityRef.current = 0
@@ -1321,7 +1397,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
           </span>
         </div>
 
-        {!isMorphing && zoomLevel === 2 && isExpanded && (
+        {zoomLevel === 2 && isExpanded && (
           <div
             className="zoom-inline-expanded"
             data-quote-id={msg.id}
@@ -1350,7 +1426,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
   return (
     <div
       ref={stageRef}
-      className={`sz-stage ${isMorphing ? 'is-morphing' : ''}`}
+      className="sz-stage"
       data-settled-zoom={zoomLevel}
     >
       {unifiedGroups.map((entry) => {
@@ -1366,8 +1442,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
             a.threads.some((m) => m.threadId === root.id),
           )
           const collapsedAtSeq = collapsedThreads[root.id]
-          const isCollapsedInFull =
-            collapsedAtSeq !== undefined && zoomLevel === 4 && !isMorphing
+          const isCollapsedInFull = collapsedAtSeq !== undefined && zoomLevel === 4
           const unread = threadUnreadCount(replies, collapsedAtSeq, viewerId)
           const unreadMarkerSeq = expandedUnreadAfter[root.id]
           const firstUnreadReplyId =
@@ -1492,7 +1567,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
                             reply.authorActorId !== viewerId
                           return (
                             <Fragment key={reply.id}>
-                              {firstUnreadReplyId === reply.id && zoomLevel === 4 && !isMorphing && (
+                              {firstUnreadReplyId === reply.id && zoomLevel === 4 && (
                                 <div className="unread-divider">
                                   <span>{t.newMessages}</span>
                                 </div>
