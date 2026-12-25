@@ -13,7 +13,7 @@ fun readRootVersion(): String {
         val match = Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(pkg.readText())
         if (match != null) return match.groupValues[1]
     }
-    return "0.3.0"
+    return "0.4.0"
 }
 
 fun computeVersionCode(semver: String): Int {

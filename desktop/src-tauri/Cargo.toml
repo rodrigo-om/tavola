@@ -1,6 +1,6 @@
 [package]
 name = "tavola-desktop"
-version = "0.3.0"
+version = "0.4.0"
 description = "Native desktop shell for Távola — shared round table for AI coding agents and humans"
 authors = ["Távola Contributors"]
 license = "MIT"

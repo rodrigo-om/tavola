@@ -520,7 +520,7 @@ rl.on('line', async (line) => {
       result: {
         protocolVersion: '2025-03-26',
         capabilities: { tools: {}, resources: {} },
-        serverInfo: { name: 'tavola', version: '0.3.0' },
+        serverInfo: { name: 'tavola', version: '0.4.0' },
         instructions: MCP_INSTRUCTIONS,
       },
     })
