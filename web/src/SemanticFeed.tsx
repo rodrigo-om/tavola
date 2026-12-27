@@ -35,7 +35,6 @@ export type SemanticFeedHandle = {
 type SemanticFeedProps = {
   feedRef: React.RefObject<HTMLDivElement | null>
   zoomLevel: ZoomLevel
-  allowZoom?: boolean
   activeThreadId: string | null
   openThreadId?: string | null
   compact?: boolean
@@ -229,7 +228,6 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
   {
     feedRef,
     zoomLevel,
-    allowZoom = true,
     activeThreadId,
     openThreadId = null,
     compact = false,
@@ -1104,7 +1102,6 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
 
   // Direct continuous pinch listeners (MacBook trackpad Ctrl+Wheel, Safari gesture*, 2-finger touch)
   useEffect(() => {
-    if (!allowZoom) return
     const feed = feedRef.current
     if (!feed) return
 
@@ -1224,7 +1221,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
       feed.removeEventListener('touchend', onTouchEnd)
       feed.removeEventListener('touchcancel', onTouchEnd)
     }
-  }, [allowZoom, feedRef, beginMorphIfNeeded, startLoop])
+  }, [feedRef, beginMorphIfNeeded, startLoop])
 
   // Render ONE persistent message bubble containing all 3 semantic layers (Full, TL;DR, Scan)
   const renderPersistentMessage = (

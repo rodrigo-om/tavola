@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DraftQuote } from '../../shared/quotes.ts'
-import type { Actor, Message, ThreadMeta } from '../../shared/types.ts'
+import type { Actor, Message, ThreadMeta, ZoomLevel } from '../../shared/types.ts'
 import { Composer } from './Composer.tsx'
 import type { MentionCandidate } from './Composer.tsx'
 import { CopyButton } from './CopyButton.tsx'
@@ -11,6 +11,7 @@ import { ProviderIcon } from './ProviderIcon.tsx'
 import { QuoteTray, SelectionQuotePopover } from './QuoteUi.tsx'
 import type { PendingQuoteInput } from './QuoteUi.tsx'
 import { SemanticFeed } from './SemanticFeed.tsx'
+import type { SemanticFeedHandle } from './SemanticFeed.tsx'
 
 export type ThreadPaneMode = 'side' | 'full'
 
@@ -106,9 +107,13 @@ export const ThreadPane = ({
   onCopied,
 }: ThreadPaneProps) => {
   const feedRef = useRef<HTMLDivElement | null>(null)
+  const semanticRef = useRef<SemanticFeedHandle | null>(null)
   const actionsMenuRef = useRef<HTMLDivElement | null>(null)
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
+  const [zoomLevel, setZoomLevel] = useState<ZoomLevel>(4)
   const [expandedInlineIds, setExpandedInlineIds] = useState<Set<string>>(() => new Set())
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null)
   const [actionsOpen, setActionsOpen] = useState(false)
   const [editingSummary, setEditingSummary] = useState(false)
   const [summaryExpanded, setSummaryExpanded] = useState(false)
@@ -116,7 +121,9 @@ export const ThreadPane = ({
   const [summaryBodyDraft, setSummaryBodyDraft] = useState('')
 
   useEffect(() => {
+    setZoomLevel(4)
     setExpandedInlineIds(new Set())
+    setHighlightedMessageId(null)
     setActionsOpen(false)
     setEditingSummary(false)
     setSummaryExpanded(false)
@@ -249,6 +256,20 @@ export const ThreadPane = ({
     }
     return set
   }, [mentionCandidates, actors])
+
+  const changeZoom = (nextLevel: ZoomLevel, opts?: { anchorId?: string; flash?: boolean }) => {
+    const clamped = Math.max(1, Math.min(4, nextLevel)) as ZoomLevel
+    if (opts?.flash && opts.anchorId) {
+      setHighlightedMessageId(opts.anchorId)
+      if (flashTimerRef.current) clearTimeout(flashTimerRef.current)
+      flashTimerRef.current = setTimeout(() => setHighlightedMessageId(null), 1400)
+    }
+    if (semanticRef.current) {
+      semanticRef.current.animateTo(clamped, opts)
+    } else {
+      setZoomLevel(clamped)
+    }
+  }
 
   const toggleInlineExpand = (messageId: string) => {
     setExpandedInlineIds((prev) => {
@@ -520,13 +541,13 @@ export const ThreadPane = ({
         )}
       </div>
 
-      {/* Dedicated Thread Feed (always Full — zoom controls stay on the main channel) */}
-      <div className="feed thread-pane-feed zoom-feed-4" ref={feedRef}>
+      {/* Dedicated Thread Feed with independent pinch Semantic Zoom (no header pill) */}
+      <div className={`feed thread-pane-feed zoom-feed-${zoomLevel}`} ref={feedRef}>
         <SemanticFeed
           key={`thread-pane:${channelId}:${threadId}`}
+          ref={semanticRef}
           feedRef={feedRef}
-          zoomLevel={4}
-          allowZoom={false}
+          zoomLevel={zoomLevel}
           activeThreadId={threadId}
           compact={isSide}
           viewerId={viewerId}
@@ -536,13 +557,13 @@ export const ThreadPane = ({
           actorById={actorById}
           actors={actors}
           expandedInlineIds={expandedInlineIds}
-          highlightedMessageId={null}
+          highlightedMessageId={highlightedMessageId}
           exporting={exporting}
           locale={locale}
           t={t}
-          onZoomLevelChange={() => {}}
+          onZoomLevelChange={setZoomLevel}
           onToggleInlineExpand={toggleInlineExpand}
-          onZoomToMessage={() => {}}
+          onZoomToMessage={(msgId) => changeZoom(4, { anchorId: msgId, flash: true })}
           onOpenThread={() => {}}
           onInspectActor={onInspectActor}
           buildMarkdown={buildMarkdown}
