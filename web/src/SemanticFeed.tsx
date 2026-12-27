@@ -35,6 +35,7 @@ export type SemanticFeedHandle = {
 type SemanticFeedProps = {
   feedRef: React.RefObject<HTMLDivElement | null>
   zoomLevel: ZoomLevel
+  allowZoom?: boolean
   activeThreadId: string | null
   openThreadId?: string | null
   compact?: boolean
@@ -171,7 +172,16 @@ const formatShortTime = (ts: number, locale: Locale) =>
   new Date(ts).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
 
 const previewText = (body: string, maxLen = 110): string => {
-  const clean = body.replace(/\s+/g, ' ').trim()
+  const clean = body
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/(^|\s)[*_]([^*_]+)[*_](?=\s|[.,;:!?]|$)/g, '$1$2')
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*•]\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim()
   return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean
 }
 
@@ -219,6 +229,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
   {
     feedRef,
     zoomLevel,
+    allowZoom = true,
     activeThreadId,
     openThreadId = null,
     compact = false,
@@ -725,7 +736,6 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
       const railGapStr = `${Math.round(8 * railT)}px`
       const railOpStr = railT.toFixed(3)
       const chromeOpStr = chromeT.toFixed(3)
-      const chromeMtStr = `${Math.round(6 * chromeT)}px`
       const chromeOvStr = chromeT < 0.99 ? 'hidden' : ''
 
       const daySeps = cachedDaySepsRef.current
@@ -763,7 +773,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
           g.outcomeEl.style.opacity = mapT.toFixed(3)
         }
         if (g.msgsWrap) {
-          g.msgsWrap.style.gap = gapStr
+          g.msgsWrap.style.gap = g.isThread ? '0px' : gapStr
           g.msgsWrap.style.padding = padStr
         }
         if (g.threadExpanded) {
@@ -779,7 +789,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
           const chrome = g.chromes[ci]!
           chrome.style.height = `${Math.round(g.chromeH * chromeT)}px`
           chrome.style.opacity = chromeOpStr
-          chrome.style.marginTop = chromeMtStr
+          chrome.style.marginTop = '0px'
           chrome.style.overflow = chromeOvStr
         }
       }
@@ -1094,6 +1104,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
 
   // Direct continuous pinch listeners (MacBook trackpad Ctrl+Wheel, Safari gesture*, 2-finger touch)
   useEffect(() => {
+    if (!allowZoom) return
     const feed = feedRef.current
     if (!feed) return
 
@@ -1213,7 +1224,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
       feed.removeEventListener('touchend', onTouchEnd)
       feed.removeEventListener('touchcancel', onTouchEnd)
     }
-  }, [feedRef, beginMorphIfNeeded, startLoop])
+  }, [allowZoom, feedRef, beginMorphIfNeeded, startLoop])
 
   // Render ONE persistent message bubble containing all 3 semantic layers (Full, TL;DR, Scan)
   const renderPersistentMessage = (
@@ -1242,6 +1253,10 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
     const renderedFullHtml = renderMarkdown(msg.body)
     const renderedTldrHtml = renderMarkdown(tldr)
     const { threadMeta, replyCount = 0, rootThreadMembersCount = 0 } = opts
+    const hasTuckedThreadBar =
+      !activeThreadId &&
+      !opts.isReply &&
+      Boolean(opts.threadRootId && (replyCount > 0 || threadMeta || rootThreadMembersCount > 0))
     const showFullThreadHeader =
       !opts.isReply &&
       !activeThreadId &&
@@ -1254,7 +1269,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
           data-zoom-anchor={msg.id}
         >
           <article
-            className={`sz-bubble ${isHuman ? 'is-human' : ''} ${opts.isReply ? 'reply' : ''} ${threadMeta?.status === 'resolved' ? 'thread-resolved' : ''} ${isHighlighted ? 'zoom-target-flash' : ''}`}
+            className={`sz-bubble ${isHuman ? 'is-human' : ''} ${opts.isReply ? 'reply' : ''} ${hasTuckedThreadBar ? 'has-tuck' : ''} ${threadMeta?.status === 'resolved' ? 'thread-resolved' : ''} ${isHighlighted ? 'zoom-target-flash' : ''}`}
           >
             {/* ── LAYER 4: FULL VERBATIM MARKDOWN ────────────────────────── */}
             <div
@@ -1319,13 +1334,13 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
                       t={t}
                     />
                   )}
-                  {!activeThreadId && !opts.isReply && (
+                  {!activeThreadId && !opts.isReply && !hasTuckedThreadBar && (
                     <button
                       type="button"
                       className="btn ghost"
                       onClick={() => onOpenThread(msg.id)}
                     >
-                      {replyCount > 0 ? t.openThread(replyCount) : t.reply}
+                      {t.reply}
                     </button>
                   )}
                 </div>
@@ -1340,7 +1355,10 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
                   className="thread-card-summary"
                   onClick={() => onOpenThread(msg.id)}
                 >
-                  <strong>{t.threadSummaryHeader}:</strong> {previewText(threadMeta.summary)}
+                  <span className="thread-card-summary-label">{t.threadSummaryHeader}</span>
+                  <span className="thread-card-summary-text">
+                    {previewText(threadMeta.summary, 130)}
+                  </span>
                 </button>
               )}
             </div>
@@ -1556,6 +1574,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
                 a.activity.threadId === root.id,
             ) ?? null
           const isOpenThread = openThreadId === root.id
+          const isRootHuman = root.authorKind === 'human' || root.authorActorId === viewerId
 
           return (
             <Fragment key={entry.id}>
@@ -1626,11 +1645,11 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
                     threadBusyActor: busyActor,
                   })}
 
-                  {/* Slack-style compact Thread Bar beneath the root message (zero inline reply wall!) */}
-                  <div className="sz-full-chrome">
+                  {/* Tucked Stack Thread Sheet directly emerging beneath the root bubble */}
+                  <div className={`sz-full-chrome slack-tuck-wrap ${isRootHuman ? 'is-human' : ''}`}>
                     <button
                       type="button"
-                      className={`sz-full-chrome-inner slack-thread-bar ${unread > 0 ? 'has-unread' : ''} ${isOpenThread ? 'is-open' : ''}`}
+                      className={`sz-full-chrome-inner slack-tuck-sheet ${unread > 0 ? 'has-unread' : ''} ${isOpenThread ? 'is-open' : ''}`}
                       onClick={() => onOpenThread(root.id)}
                     >
                       <span className="slack-thread-bar-left">
@@ -1654,7 +1673,11 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
                         {lastReply && (
                           <span className="slack-thread-preview">
                             @{lastReply.authorHandle}:{' '}
-                            {resolveGist(lastReply.body, lastReply.gist, lastReply.tldr)} ·{' '}
+                            {resolveGist(lastReply.body, lastReply.gist, lastReply.tldr)}
+                          </span>
+                        )}
+                        {lastReply && (
+                          <span className="slack-thread-time">
                             {formatShortTime(lastReply.createdAt, locale)}
                           </span>
                         )}

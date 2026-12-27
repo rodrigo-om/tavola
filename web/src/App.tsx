@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { exportFilename, exportToMarkdown } from '../../shared/export.ts'
 import { isDmChannelId, normalizeHandle } from '../../shared/protocol.ts'
 import { formatQuotedReply } from '../../shared/quotes.ts'
@@ -186,6 +186,11 @@ export const App = () => {
   const feedRef = useRef<HTMLDivElement | null>(null)
   const semanticFeedRef = useRef<SemanticFeedHandle | null>(null)
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const channelScrollAnchorRef = useRef<
+    | { pinnedToBottom: true }
+    | { pinnedToBottom: false; msgId: string; edge: 'top' | 'bottom'; offset: number }
+    | null
+  >(null)
   const activeChannelRef = useRef(activeChannelId)
   activeChannelRef.current = activeChannelId
   const normalizedMe = normalizeHandle(myHandle) ?? serverInfo?.defaultHandle ?? 'human'
@@ -854,7 +859,59 @@ export const App = () => {
     return { isUnread: false, count: 0 }
   }
 
+  const captureChannelScrollAnchor = (preferredMsgId?: string) => {
+    const feed = feedRef.current
+    if (!feed) return
+    const feedRect = feed.getBoundingClientRect()
+    if (feedRect.height <= 0) return
+
+    const escapeId = (id: string) =>
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(id) : id
+
+    let targetEl: HTMLElement | null = null
+    if (preferredMsgId) {
+      targetEl = feed.querySelector<HTMLElement>(
+        `.sz-msg-row[data-zoom-anchor="${escapeId(preferredMsgId)}"]`,
+      )
+    }
+
+    if (!targetEl) {
+      if (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 24) {
+        channelScrollAnchorRef.current = { pinnedToBottom: true }
+        return
+      }
+      const centerY = feedRect.top + feedRect.height * 0.45
+      let bestDist = Infinity
+      for (const el of feed.querySelectorAll<HTMLElement>('.sz-msg-row[data-zoom-anchor]')) {
+        const r = el.getBoundingClientRect()
+        if (r.height < 2) continue
+        if (r.bottom < feedRect.top || r.top > feedRect.bottom) continue
+        const dist = Math.abs(r.top + r.height * 0.5 - centerY)
+        if (dist < bestDist) {
+          bestDist = dist
+          targetEl = el
+        }
+      }
+    }
+
+    const msgId = targetEl?.dataset.zoomAnchor
+    if (!targetEl || !msgId) return
+
+    const rect = targetEl.getBoundingClientRect()
+    // If the message's top is scrolled above the viewport (e.g. a long root message whose
+    // bottom tucked thread bar the user just clicked), anchor to its bottom edge so the
+    // clicked thread bar stays locked at the exact same pixel Y when the pane narrows!
+    const useBottom = rect.top < feedRect.top + 8 && rect.bottom <= feedRect.bottom + 80
+    channelScrollAnchorRef.current = {
+      pinnedToBottom: false,
+      msgId,
+      edge: useBottom ? 'bottom' : 'top',
+      offset: (useBottom ? rect.bottom : rect.top) - feedRect.top,
+    }
+  }
+
   const openThreadView = (rootId: string) => {
+    captureChannelScrollAnchor(rootId)
     setActiveThreadId(rootId)
     setThreadFocusKey((k) => k + 1)
     const group = threadGroups.find((g) => g.root.id === rootId)
@@ -864,6 +921,16 @@ export const App = () => {
         [rootId]: Math.max(prev[rootId] ?? 0, group.latestSeq),
       }))
     }
+  }
+
+  const closeThreadView = () => {
+    captureChannelScrollAnchor()
+    setActiveThreadId(null)
+  }
+
+  const toggleThreadPaneMode = () => {
+    captureChannelScrollAnchor(activeThreadId ?? undefined)
+    setThreadViewMode((prev) => (prev === 'side' ? 'full' : 'side'))
   }
 
   const startResizeDrawer = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1048,6 +1115,32 @@ export const App = () => {
   const effectiveThreadMode: ThreadPaneMode = isNarrowSplit ? 'full' : threadViewMode
   const showFullThreadOnly = activeThreadId !== null && effectiveThreadMode === 'full'
   const showSideThreadDrawer = activeThreadId !== null && effectiveThreadMode === 'side'
+
+  useLayoutEffect(() => {
+    const anchor = channelScrollAnchorRef.current
+    if (!anchor || showFullThreadOnly) return
+    const feed = feedRef.current
+    if (!feed) return
+    channelScrollAnchorRef.current = null
+
+    if (anchor.pinnedToBottom) {
+      feed.scrollTop = feed.scrollHeight
+      return
+    }
+    const escapeId = (id: string) =>
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(id) : id
+    const el = feed.querySelector<HTMLElement>(
+      `.sz-msg-row[data-zoom-anchor="${escapeId(anchor.msgId)}"]`,
+    )
+    if (!el) return
+    const feedRect = feed.getBoundingClientRect()
+    const rect = el.getBoundingClientRect()
+    const currentOffset = (anchor.edge === 'bottom' ? rect.bottom : rect.top) - feedRect.top
+    const delta = currentOffset - anchor.offset
+    if (Math.abs(delta) > 0.5) {
+      feed.scrollTop += delta
+    }
+  }, [showSideThreadDrawer, showFullThreadOnly])
 
   const insertMention = (handle: string) => {
     const targetSetter = activeThreadId ? setThreadDraft : setDraft
@@ -1722,10 +1815,8 @@ export const App = () => {
               onUpdateQuoteComment={updateThreadQuoteComment}
               onRemoveQuote={removeThreadQuote}
               onSend={handleSendThread}
-              onClose={() => setActiveThreadId(null)}
-              onToggleMode={() =>
-                setThreadViewMode((prev) => (prev === 'side' ? 'full' : 'side'))
-              }
+              onClose={closeThreadView}
+              onToggleMode={toggleThreadPaneMode}
               onConnectAgent={() => {
                 setConnectThreadId(activeThreadId)
                 setShowConnect(true)

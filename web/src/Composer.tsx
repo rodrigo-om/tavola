@@ -85,7 +85,7 @@ export const Composer = ({
   useEffect(() => {
     if (!autoFocusKey) return
     const id = requestAnimationFrame(() => {
-      textareaRef.current?.focus()
+      textareaRef.current?.focus({ preventScroll: true })
     })
     return () => cancelAnimationFrame(id)
   }, [autoFocusKey])
