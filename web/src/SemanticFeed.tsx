@@ -20,7 +20,6 @@ import {
 } from '../../shared/zoom.ts'
 import { CopyButton } from './CopyButton.tsx'
 import type { Locale, Messages } from './i18n.ts'
-import { DownloadIcon } from './icons.tsx'
 import { renderMarkdown } from './markdown.ts'
 import { ProviderIcon } from './ProviderIcon.tsx'
 import { ThreadMenu } from './ThreadMenu.tsx'
@@ -37,14 +36,15 @@ type SemanticFeedProps = {
   feedRef: React.RefObject<HTMLDivElement | null>
   zoomLevel: ZoomLevel
   activeThreadId: string | null
+  openThreadId?: string | null
+  compact?: boolean
   viewerId: string
   visibleMessages: readonly Message[]
   groupedThreads: readonly ThreadGroup[]
   threadMetaById: ReadonlyMap<string, ThreadMeta>
   actorById: ReadonlyMap<string, Actor>
   actors: readonly Actor[]
-  collapsedThreads: Readonly<Record<string, number>>
-  expandedUnreadAfter: Readonly<Record<string, number>>
+  threadReadSeq?: Readonly<Record<string, number>>
   expandedInlineIds: ReadonlySet<string>
   highlightedMessageId: string | null
   exporting: boolean
@@ -55,8 +55,6 @@ type SemanticFeedProps = {
   onZoomToMessage: (messageId: string, threadRootId?: string) => void
   onOpenThread: (threadId: string) => void
   onInspectActor: (actorId: string) => void
-  onCollapseThread: (rootId: string, latestSeq: number) => void
-  onExpandThread: (rootId: string, unreadCount: number) => void
   buildMarkdown: (threadId: string | null) => Promise<string>
   onDownload: (threadId: string | null) => void
   onCopied: (text: string) => void
@@ -222,14 +220,15 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
     feedRef,
     zoomLevel,
     activeThreadId,
+    openThreadId = null,
+    compact = false,
     viewerId,
     visibleMessages,
     groupedThreads,
     threadMetaById,
     actorById,
     actors,
-    collapsedThreads,
-    expandedUnreadAfter,
+    threadReadSeq = {},
     expandedInlineIds,
     highlightedMessageId,
     exporting,
@@ -240,8 +239,6 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
     onZoomToMessage,
     onOpenThread,
     onInspectActor,
-    onCollapseThread,
-    onExpandThread,
     buildMarkdown,
     onDownload,
     onCopied,
@@ -322,7 +319,10 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
 
     for (const group of groupedThreads) {
       const meta = threadMetaById.get(group.root.id)
-      if (group.replies.length > 0 || meta) {
+      const hasThreadMembers = actors.some((a) =>
+        a.threads.some((m) => m.threadId === group.root.id),
+      )
+      if (group.replies.length > 0 || meta || hasThreadMembers) {
         flushStandalone()
         const allMsgs = [group.root, ...group.replies]
         const lastMsg = allMsgs[allMsgs.length - 1]!
@@ -365,7 +365,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
     }
     flushStandalone()
     return entries
-  }, [activeThreadId, visibleMessages, groupedThreads, threadMetaById, viewerId])
+  }, [activeThreadId, visibleMessages, groupedThreads, threadMetaById, viewerId, actors])
 
   const msgToGroupIdRef = useRef<Map<string, string>>(new Map())
   useMemo(() => {
@@ -467,13 +467,13 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
     if (!stage || !feed) return
 
     const colW = stage.clientWidth || 920
-    const isMobile = typeof window !== 'undefined' && window.innerWidth <= 780
+    const isNarrow = compact || (typeof window !== 'undefined' && window.innerWidth <= 780)
 
-    const maxAgent4 = isMobile ? colW : Math.min(colW, Math.round(colW * 0.88))
-    const maxHuman4 = isMobile ? Math.round(colW * 0.92) : Math.min(760, Math.round(colW * 0.80))
-    const maxAgent3 = isMobile ? colW : Math.min(colW, Math.round(colW * 0.84))
-    const maxHuman3 = isMobile ? Math.round(colW * 0.90) : Math.min(700, Math.round(colW * 0.74))
-    const maxScan = isMobile ? Math.round(colW * 0.88) : Math.min(780, Math.round(colW * 0.82))
+    const maxAgent4 = isNarrow ? colW : Math.min(colW, Math.round(colW * 0.88))
+    const maxHuman4 = isNarrow ? Math.round(colW * 0.92) : Math.min(760, Math.round(colW * 0.80))
+    const maxAgent3 = isNarrow ? colW : Math.min(colW, Math.round(colW * 0.84))
+    const maxHuman3 = isNarrow ? Math.round(colW * 0.90) : Math.min(700, Math.round(colW * 0.74))
+    const maxScan = isNarrow ? Math.round(colW * 0.88) : Math.min(780, Math.round(colW * 0.82))
 
     morphEnvRef.current = {
       reduced: prefersReducedMotion(),
@@ -570,7 +570,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
     cachedRowsRef.current = rows
     cachedGroupsRef.current = groups
     cachedDaySepsRef.current = daySeps
-  }, [feedRef])
+  }, [feedRef, compact])
 
   // Capture focal anchor right before a pinch or button transition begins (pure read pass!).
   const captureAnchor = useCallback(
@@ -711,7 +711,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
       const mapT = smoothstep(1.85, 1.0, z)
       const foldT = smoothstep(1.0, 1.85, z)
       const railT = smoothstep(2.15, 2.85, z) * foldT
-      const chromeT = smoothstep(3.15, 3.85, z)
+      const chromeT = smoothstep(2.15, 2.85, z) * foldT
       const baseGap = lerp(6, 10, smoothstep(2, 4, z))
       const effectiveGap = Math.round(baseGap * foldT)
       const cardLike = mapT > 0.06
@@ -1225,6 +1225,9 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
       threadMeta?: ThreadMeta
       replyCount?: number
       rootThreadMembersCount?: number
+      threadUnread?: number
+      threadYouCount?: number
+      threadBusyActor?: Actor | null
     } = {},
   ) => {
     const authorActor = actorById.get(msg.authorActorId)
@@ -1448,7 +1451,30 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
 
           {/* Side badges outside bubble (Scan mode) */}
           <span className="sz-side-meta">
-            {isYouMentioned && <span className="zoom-you-badge">{t.zoomYouBadge}</span>}
+            {!activeThreadId && opts.threadRootId && (opts.replyCount ?? 0) > 0 && (
+              <button
+                type="button"
+                className={`sz-scan-thread-pill ${openThreadId === opts.threadRootId ? 'active' : ''} ${(opts.threadUnread ?? 0) > 0 ? 'has-unread' : ''}`}
+                onClick={() => onOpenThread(opts.threadRootId!)}
+                title={t.openThread(opts.replyCount!)}
+              >
+                ↳ {opts.replyCount}
+                {(opts.threadUnread ?? 0) > 0 ? ` (+${opts.threadUnread})` : ''}
+              </button>
+            )}
+            {!activeThreadId && opts.threadBusyActor?.activity && (
+              <span
+                className={`presence-dot ${opts.threadBusyActor.activity.state}`}
+                title={`@${opts.threadBusyActor.handle} ${opts.threadBusyActor.activity.state === 'working' ? t.workingStatus : t.wakingStatus}`}
+              />
+            )}
+            {(isYouMentioned || (!activeThreadId && (opts.threadYouCount ?? 0) > 0)) && (
+              <span className="zoom-you-badge">
+                {!activeThreadId && (opts.threadYouCount ?? 0) > 1
+                  ? t.zoomYouCount(opts.threadYouCount!)
+                  : t.zoomYouBadge}
+              </span>
+            )}
             {msg.loopSuppressed && <span className="msg-flag warn">{t.awaitingHuman}</span>}
             {stats.codeBlockCount > 0 && (
               <span className="zoom-mini-badge">{t.zoomCodeBlocks(stats.codeBlockCount)}</span>
@@ -1494,7 +1520,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
   return (
     <div
       ref={stageRef}
-      className="sz-stage"
+      className={`sz-stage ${compact ? 'is-compact' : ''}`}
       data-settled-zoom={zoomLevel}
     >
       {unifiedGroups.map((entry) => {
@@ -1505,21 +1531,31 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
 
         if (entry.kind === 'thread') {
           const { group, meta } = entry
-          const { root, replies, latestSeq } = group
+          const { root, replies } = group
           const rootThreadMembers = actors.filter((a) =>
             a.threads.some((m) => m.threadId === root.id),
           )
-          const collapsedAtSeq = collapsedThreads[root.id]
-          const isCollapsedInFull = collapsedAtSeq !== undefined && zoomLevel === 4
-          const unread = threadUnreadCount(replies, collapsedAtSeq, viewerId)
-          const unreadMarkerSeq = expandedUnreadAfter[root.id]
-          const firstUnreadReplyId =
-            unreadMarkerSeq !== undefined
-              ? replies.find((r) => r.seq > unreadMarkerSeq && r.authorActorId !== viewerId)?.id
-              : undefined
-          const replyProviders: Provider[] = [...new Set(replies.map((r) => r.authorProvider))]
+          const seenSeq = threadReadSeq[root.id]
+          const unread =
+            openThreadId === root.id
+              ? 0
+              : seenSeq !== undefined
+                ? threadUnreadCount(replies, seenSeq, viewerId)
+                : 0
+          const replyProviders: Provider[] = [
+            ...new Set((replies.length > 0 ? replies : [root]).map((r) => r.authorProvider)),
+          ]
           const lastReply = replies[replies.length - 1]
           const lastMsg = lastReply ?? root
+          const repliesYouCount = replies.filter((r) => mentionsViewer(r, viewerId)).length
+          const busyActor =
+            actors.find(
+              (a) =>
+                a.activity !== null &&
+                (a.presence === 'working' || a.presence === 'waking') &&
+                a.activity.threadId === root.id,
+            ) ?? null
+          const isOpenThread = openThreadId === root.id
 
           return (
             <Fragment key={entry.id}>
@@ -1527,7 +1563,7 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
                 <div className="sz-day-sep">{formatDayHeading(entry.ts, locale, t)}</div>
               )}
               <section
-                className={`sz-group is-thread ${meta?.status === 'resolved' ? 'is-resolved' : ''}`}
+                className={`sz-group is-thread ${meta?.status === 'resolved' ? 'is-resolved' : ''} ${isOpenThread ? 'is-active-thread' : ''}`}
                 data-group-id={entry.id}
                 data-group-kind="thread"
                 data-has-title={meta?.title ? '1' : '0'}
@@ -1555,10 +1591,17 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
                       )}
                     </div>
                     <div className="zoom-map-meta">
+                      {busyActor?.activity && (
+                        <span
+                          className={`presence-dot ${busyActor.activity.state}`}
+                          title={`@${busyActor.handle} ${busyActor.activity.state === 'working' ? t.workingStatus : t.wakingStatus}`}
+                        />
+                      )}
                       {entry.paused && <span className="msg-flag warn">{t.awaitingHuman}</span>}
                       {entry.youCount > 0 && (
                         <span className="zoom-you-badge">{t.zoomYouCount(entry.youCount)}</span>
                       )}
+                      {unread > 0 && <span className="unread-pill">{t.newBadge(unread)}</span>}
                       <span className="zoom-map-providers">
                         {entry.providers.slice(0, 4).map((p) => (
                           <ProviderIcon key={p} provider={p} size={12} label={t.providerLabels[p]} />
@@ -1578,18 +1621,21 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
                     threadMeta: meta,
                     replyCount: replies.length,
                     rootThreadMembersCount: rootThreadMembers.length,
+                    threadUnread: unread,
+                    threadYouCount: entry.youCount,
+                    threadBusyActor: busyActor,
                   })}
 
-                  {replies.length > 0 && isCollapsedInFull && (
+                  {/* Slack-style compact Thread Bar beneath the root message (zero inline reply wall!) */}
+                  <div className="sz-full-chrome">
                     <button
                       type="button"
-                      className={`thread-summary ${unread > 0 ? 'has-unread' : ''}`}
-                      onClick={() => onExpandThread(root.id, unread)}
+                      className={`sz-full-chrome-inner slack-thread-bar ${unread > 0 ? 'has-unread' : ''} ${isOpenThread ? 'is-open' : ''}`}
+                      onClick={() => onOpenThread(root.id)}
                     >
-                      <div className="thread-summary-left">
-                        <span className="thread-chevron">▸</span>
+                      <span className="slack-thread-bar-left">
                         <span className="thread-providers">
-                          {replyProviders.map((prov) => (
+                          {replyProviders.slice(0, 4).map((prov) => (
                             <ProviderIcon
                               key={prov}
                               provider={prov}
@@ -1598,98 +1644,46 @@ export const SemanticFeed = forwardRef<SemanticFeedHandle, SemanticFeedProps>(fu
                             />
                           ))}
                         </span>
-                        <span className="thread-count">{t.replyCount(replies.length)}</span>
+                        <span className="slack-thread-count">
+                          {replies.length > 0
+                            ? t.replyCount(replies.length)
+                            : rootThreadMembers.length > 0
+                              ? t.threadMembersBadge(rootThreadMembers.length)
+                              : t.viewThread}
+                        </span>
                         {lastReply && (
-                          <span className="thread-preview">
-                            @{lastReply.authorHandle}: {previewText(lastReply.body)} ·{' '}
-                            {formatTime(lastReply.createdAt, locale)}
+                          <span className="slack-thread-preview">
+                            @{lastReply.authorHandle}:{' '}
+                            {resolveGist(lastReply.body, lastReply.gist, lastReply.tldr)} ·{' '}
+                            {formatShortTime(lastReply.createdAt, locale)}
                           </span>
                         )}
-                      </div>
-                      {unread > 0 && (
-                        <span className="unread-pill">
-                          <span className="unread-dot" />
-                          {t.newBadge(unread)}
+                      </span>
+                      <span className="slack-thread-bar-right">
+                        {busyActor?.activity && (
+                          <span className={`slack-thread-busy ${busyActor.activity.state}`}>
+                            <span className={`presence-dot ${busyActor.activity.state}`} />
+                            @{busyActor.handle}
+                          </span>
+                        )}
+                        {entry.paused && <span className="msg-flag warn">{t.awaitingHuman}</span>}
+                        {repliesYouCount > 0 && (
+                          <span className="zoom-you-badge">
+                            {t.zoomYouCount(repliesYouCount)}
+                          </span>
+                        )}
+                        {unread > 0 && (
+                          <span className="unread-pill">
+                            <span className="unread-dot" />
+                            {t.newBadge(unread)}
+                          </span>
+                        )}
+                        <span className="slack-thread-chevron" aria-hidden="true">
+                          ›
                         </span>
-                      )}
+                      </span>
                     </button>
-                  )}
-
-                  {replies.length > 0 && !isCollapsedInFull && (
-                    <div className="sz-thread-expanded">
-                      <button
-                        type="button"
-                        className="thread-rail sz-thread-rail"
-                        onClick={() => onCollapseThread(root.id, latestSeq)}
-                        title={t.collapseThreadTitle(replies.length)}
-                        aria-label={t.collapseThreadAria}
-                      >
-                        <span className="thread-rail-line" />
-                      </button>
-
-                      <div className="sz-thread-replies">
-                        {replies.map((reply) => {
-                          const isNewlyRevealed =
-                            unreadMarkerSeq !== undefined &&
-                            reply.seq > unreadMarkerSeq &&
-                            reply.authorActorId !== viewerId
-                          return (
-                            <Fragment key={reply.id}>
-                              {firstUnreadReplyId === reply.id && zoomLevel === 4 && (
-                                <div className="unread-divider">
-                                  <span>{t.newMessages}</span>
-                                </div>
-                              )}
-                              {renderPersistentMessage(reply, {
-                                isReply: true,
-                                isNewlyRevealed,
-                                threadRootId: root.id,
-                              })}
-                            </Fragment>
-                          )
-                        })}
-
-                        <div className="sz-full-chrome">
-                          <div className="sz-full-chrome-inner thread-footer">
-                            <button
-                              type="button"
-                              className="thread-footer-btn"
-                              onClick={() => onCollapseThread(root.id, latestSeq)}
-                            >
-                              {t.collapseThread}
-                            </button>
-                            <button
-                              type="button"
-                              className="thread-footer-btn"
-                              onClick={() => onOpenThread(root.id)}
-                            >
-                              {t.replyInThread}
-                            </button>
-                            <CopyButton
-                              text={() => buildMarkdown(root.id)}
-                              t={t}
-                              title={t.copyThreadTitle}
-                              variant="inline"
-                              onCopied={onCopied}
-                              buttonClass="thread-footer-btn"
-                            >
-                              {t.copyThread}
-                            </CopyButton>
-                            <button
-                              type="button"
-                              className="thread-footer-btn"
-                              disabled={exporting}
-                              onClick={() => onDownload(root.id)}
-                              title={t.exportThreadTitle}
-                            >
-                              <DownloadIcon />
-                              {t.exportThreadBtn}
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )}
+                  </div>
                 </div>
 
                 {entry.outcomeKind !== 'none' && (

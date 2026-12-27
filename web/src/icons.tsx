@@ -49,3 +49,25 @@ export const BackIcon = () => (
     <path d="m12 19-7-7 7-7" />
   </svg>
 )
+
+export const ExpandIcon = () => (
+  <svg {...iconProps}>
+    <polyline points="15 3 21 3 21 9" />
+    <polyline points="9 21 3 21 3 15" />
+    <line x1="21" y1="3" x2="14" y2="10" />
+    <line x1="3" y1="21" x2="10" y2="14" />
+  </svg>
+)
+
+export const DockPanelIcon = () => (
+  <svg {...iconProps}>
+    <rect x="3" y="3" width="18" height="18" rx="2" />
+    <line x1="14" y1="3" x2="14" y2="21" />
+  </svg>
+)
+
+export const CloseIcon = () => (
+  <svg {...iconProps}>
+    <path d="M18 6 6 18M6 6l12 12" />
+  </svg>
+)

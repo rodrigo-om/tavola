@@ -3321,3 +3321,344 @@ html.tauri-mac .topbar {
     max-width: 88%;
   }
 }
+
+/* ── SLACK-STYLE SPLIT THREAD WORKSPACE & THREAD BAR ─────────────────────── */
+.workspace-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  position: relative;
+}
+
+.workspace-split.is-resizing {
+  user-select: none;
+  cursor: col-resize;
+}
+
+.channel-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.split-resizer {
+  width: 6px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  position: relative;
+  background: transparent;
+  z-index: 4;
+}
+
+.split-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: var(--border);
+  transition: background 140ms ease, width 140ms ease, left 140ms ease;
+}
+
+.split-resizer:hover::after,
+.workspace-split.is-resizing .split-resizer::after {
+  left: 1px;
+  width: 3px;
+  background: var(--accent);
+}
+
+.thread-pane {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.thread-pane.is-side {
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--bg-subtle) 45%, var(--bg));
+}
+
+.thread-pane.is-full {
+  flex: 1;
+}
+
+.thread-pane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+  flex-shrink: 0;
+}
+
+.thread-pane-header-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.thread-pane-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.thread-pane-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thread-pane-count {
+  font-size: 11px;
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  flex-shrink: 0;
+}
+
+.thread-pane-header-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.thread-pane-inline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.thread-pane-menu-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.thread-pane-icon-btn {
+  padding: 5px 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.thread-pane-icon-btn:hover,
+.thread-pane-icon-btn.open {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.zoom-control-compact .zoom-seg {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+.thread-pane.is-side .zoom-control-compact {
+  display: inline-flex;
+}
+
+.thread-pane-summary {
+  margin: 8px 12px 0;
+}
+
+.thread-pane-summary.is-empty {
+  display: none;
+}
+
+.thread-pane-summary.is-collapsed .thread-summary-body,
+.thread-pane-summary.is-collapsed .thread-summary-empty {
+  display: none;
+}
+
+.thread-pane-feed {
+  padding: 14px 16px;
+}
+
+.thread-pane.is-side .thread-pane-composer {
+  padding: 10px 12px 12px;
+}
+
+/* Compact bubble widths inside side drawer & narrow split channel */
+.sz-stage.is-compact[data-settled-zoom='4']:not(.is-morphing) .sz-bubble,
+.sz-stage.is-compact[data-settled-zoom='3']:not(.is-morphing) .sz-bubble {
+  max-width: 100%;
+}
+
+.sz-stage.is-compact[data-settled-zoom='4']:not(.is-morphing) .sz-bubble.is-human,
+.sz-stage.is-compact[data-settled-zoom='3']:not(.is-morphing) .sz-bubble.is-human {
+  max-width: 92%;
+}
+
+/* Slack-style Thread Bar beneath root message in channel feed */
+.slack-thread-bar {
+  width: 100%;
+  max-width: 88%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 11px;
+  margin-top: 2px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  background: color-mix(in srgb, var(--bg-elevated) 55%, var(--bg-subtle));
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.sz-stage.is-compact .slack-thread-bar {
+  max-width: 100%;
+}
+
+.slack-thread-bar:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.slack-thread-bar.has-unread {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-subtle));
+}
+
+.slack-thread-bar.is-open {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-subtle));
+  color: var(--text);
+}
+
+.sz-group.is-active-thread > .sz-group-messages > .sz-msg-row > .sz-bubble {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+
+.slack-thread-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.slack-thread-count {
+  font-weight: 700;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.slack-thread-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  min-width: 0;
+}
+
+.slack-thread-bar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.slack-thread-busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--working);
+  background: color-mix(in srgb, var(--working) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--working) 30%, transparent);
+}
+
+.slack-thread-busy.waking {
+  color: var(--waking);
+  background: color-mix(in srgb, var(--waking) 12%, transparent);
+  border-color: color-mix(in srgb, var(--waking) 30%, transparent);
+}
+
+.slack-thread-chevron {
+  font-size: 15px;
+  line-height: 1;
+  color: var(--text-faint);
+}
+
+.slack-thread-bar:hover .slack-thread-chevron,
+.slack-thread-bar.is-open .slack-thread-chevron {
+  color: var(--accent);
+}
+
+/* Keep Slack thread bar visible in Full (4) AND TL;DR (3), hide cleanly in Scan (2) & Map (1) */
+.sz-stage[data-settled-zoom='3']:not(.is-morphing) .sz-full-chrome {
+  height: auto;
+  opacity: 1;
+  overflow: visible;
+  pointer-events: auto;
+}
+
+.sz-stage[data-settled-zoom='3']:not(.is-morphing) .slack-thread-bar {
+  max-width: 84%;
+}
+
+.sz-stage.is-compact[data-settled-zoom='3']:not(.is-morphing) .slack-thread-bar {
+  max-width: 100%;
+}
+
+.sz-scan-thread-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.sz-scan-thread-pill:hover,
+.sz-scan-thread-pill.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.sz-scan-thread-pill.has-unread {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+@media (max-width: 780px) {
+  .slack-thread-bar {
+    max-width: 100%;
+  }
+
+  .thread-pane-header .zoom-control-compact {
+    display: none;
+  }
+}

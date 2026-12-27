@@ -12,7 +12,6 @@ import { ChannelModal } from './ChannelModal.tsx'
 import { Composer } from './Composer.tsx'
 import type { MentionCandidate } from './Composer.tsx'
 import { ConnectModal } from './ConnectModal.tsx'
-import { CopyButton } from './CopyButton.tsx'
 import {
   isAndroidApp,
   isDesktopApp,
@@ -21,10 +20,9 @@ import {
   sendDesktopNotification,
   syncAndroidHandle,
 } from './desktop.ts'
-import { BackIcon, DownloadIcon, MoreIcon } from './icons.tsx'
+import { DownloadIcon } from './icons.tsx'
 import { getMessages, loadInitialLocale } from './i18n.ts'
 import type { Locale } from './i18n.ts'
-import { renderMarkdown } from './markdown.ts'
 import { ProviderIcon } from './ProviderIcon.tsx'
 import { QuoteTray, SelectionQuotePopover } from './QuoteUi.tsx'
 import type { PendingQuoteInput } from './QuoteUi.tsx'
@@ -33,6 +31,8 @@ import type { SemanticFeedHandle } from './SemanticFeed.tsx'
 import { SettingsModal } from './SettingsModal.tsx'
 import type { FeedWidthMode } from './SettingsModal.tsx'
 import { TavolaLogo } from './TavolaLogo.tsx'
+import { ThreadPane } from './ThreadPane.tsx'
+import type { ThreadPaneMode } from './ThreadPane.tsx'
 
 const client = createClient('/api')
 
@@ -85,6 +85,27 @@ const loadFeedWidth = (): FeedWidthMode => {
   return 'wide'
 }
 
+const loadThreadViewMode = (): ThreadPaneMode => {
+  try {
+    const saved = localStorage.getItem('tavola:thread-view-mode')
+    if (saved === 'side' || saved === 'full') return saved
+  } catch {
+    // Storage unavailable.
+  }
+  return 'side'
+}
+
+const loadThreadDrawerWidth = (): number => {
+  try {
+    const raw = localStorage.getItem('tavola:thread-drawer-width')
+    const n = raw ? Number.parseInt(raw, 10) : NaN
+    if (Number.isFinite(n) && n >= 340 && n <= 820) return n
+  } catch {
+    // Storage unavailable.
+  }
+  return 480
+}
+
 /** Above this many characters, pasting into chat apps or agent prompts may truncate or lag. */
 const LARGE_COPY_CHARS = 100_000
 const LARGE_COPY_WARNED_KEY = 'tavola:large-copy-warned'
@@ -108,14 +129,17 @@ export const App = () => {
   const [myHandle, setMyHandle] = useState(loadStoredHandle)
   const [draft, setDraft] = useState('')
   const [pendingQuotes, setPendingQuotes] = useState<DraftQuote[]>([])
+  const [threadDraft, setThreadDraft] = useState('')
+  const [threadPendingQuotes, setThreadPendingQuotes] = useState<DraftQuote[]>([])
+  const [threadFocusKey, setThreadFocusKey] = useState(0)
+  const [threadViewMode, setThreadViewMode] = useState<ThreadPaneMode>(loadThreadViewMode)
+  const [threadDrawerWidth, setThreadDrawerWidth] = useState<number>(loadThreadDrawerWidth)
+  const [resizingDrawer, setResizingDrawer] = useState(false)
   const [sending, setSending] = useState(false)
   const [addingChannel, setAddingChannel] = useState(false)
   const [newChannelName, setNewChannelName] = useState('')
   const [showConnect, setShowConnect] = useState(false)
   const [connectThreadId, setConnectThreadId] = useState<string | null>(null)
-  const [editingSummary, setEditingSummary] = useState(false)
-  const [summaryTitleDraft, setSummaryTitleDraft] = useState('')
-  const [summaryBodyDraft, setSummaryBodyDraft] = useState('')
   const [savingThread, setSavingThread] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [largeCopyChars, setLargeCopyChars] = useState<number | null>(null)
@@ -128,21 +152,21 @@ export const App = () => {
   })
   const [showArchived, setShowArchived] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
-  const [threadActionsOpen, setThreadActionsOpen] = useState(false)
-  const [mobileSummaryExpanded, setMobileSummaryExpanded] = useState(false)
   const [isCompactViewport, setIsCompactViewport] = useState(
     () => typeof window !== 'undefined' && window.matchMedia('(max-width: 780px)').matches,
   )
+  const [isNarrowSplit, setIsNarrowSplit] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 960px)').matches,
+  )
   const [rosterScope, setRosterScope] = useState<'channel' | 'all'>('channel')
   const [inspectedActorId, setInspectedActorId] = useState<string | null>(null)
-  const [collapsedThreads, setCollapsedThreads] = useState<Record<string, number>>(() =>
-    loadNumberMap('tavola:collapsed-threads'),
+  const [threadReadSeq, setThreadReadSeq] = useState<Record<string, number>>(() =>
+    loadNumberMap('tavola:thread-read-seq'),
   )
   const [channelReadSeq, setChannelReadSeq] = useState<Record<string, number>>(() =>
     loadNumberMap('tavola:channel-read-seq'),
   )
   const [channelUnreadCounts, setChannelUnreadCounts] = useState<Record<string, number>>({})
-  const [expandedUnreadAfter, setExpandedUnreadAfter] = useState<Record<string, number>>({})
   const [alertsEnabled, setAlertsEnabled] = useState<boolean>(loadAlertsPref)
   const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
     isDesktopApp()
@@ -161,7 +185,6 @@ export const App = () => {
 
   const feedRef = useRef<HTMLDivElement | null>(null)
   const semanticFeedRef = useRef<SemanticFeedHandle | null>(null)
-  const threadActionsRef = useRef<HTMLDivElement | null>(null)
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const activeChannelRef = useRef(activeChannelId)
   activeChannelRef.current = activeChannelId
@@ -207,11 +230,27 @@ export const App = () => {
 
   useEffect(() => {
     try {
-      localStorage.setItem('tavola:collapsed-threads', JSON.stringify(collapsedThreads))
+      localStorage.setItem('tavola:thread-read-seq', JSON.stringify(threadReadSeq))
     } catch {
       // Storage unavailable in private contexts.
     }
-  }, [collapsedThreads])
+  }, [threadReadSeq])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('tavola:thread-view-mode', threadViewMode)
+    } catch {
+      // Storage unavailable in private contexts.
+    }
+  }, [threadViewMode])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('tavola:thread-drawer-width', String(threadDrawerWidth))
+    } catch {
+      // Storage unavailable in private contexts.
+    }
+  }, [threadDrawerWidth])
 
   useEffect(() => {
     try {
@@ -230,21 +269,28 @@ export const App = () => {
   }, [alertsEnabled])
 
   useEffect(() => {
-    const mq = window.matchMedia('(max-width: 780px)')
-    const onChange = (e: MediaQueryListEvent) => setIsCompactViewport(e.matches)
-    setIsCompactViewport(mq.matches)
-    mq.addEventListener('change', onChange)
-    return () => mq.removeEventListener('change', onChange)
+    const mqCompact = window.matchMedia('(max-width: 780px)')
+    const mqSplit = window.matchMedia('(max-width: 960px)')
+    const onCompact = (e: MediaQueryListEvent) => setIsCompactViewport(e.matches)
+    const onSplit = (e: MediaQueryListEvent) => setIsNarrowSplit(e.matches)
+    setIsCompactViewport(mqCompact.matches)
+    setIsNarrowSplit(mqSplit.matches)
+    mqCompact.addEventListener('change', onCompact)
+    mqSplit.addEventListener('change', onSplit)
+    return () => {
+      mqCompact.removeEventListener('change', onCompact)
+      mqSplit.removeEventListener('change', onSplit)
+    }
   }, [])
 
   useEffect(() => {
     setPendingQuotes([])
+    setExpandedInlineIds(new Set())
   }, [activeChannelId])
 
   useEffect(() => {
-    setThreadActionsOpen(false)
-    setMobileSummaryExpanded(false)
-    setExpandedInlineIds(new Set())
+    setThreadPendingQuotes([])
+    setThreadDraft('')
   }, [activeChannelId, activeThreadId])
 
   const changeZoomLevel = (
@@ -275,31 +321,11 @@ export const App = () => {
 
   const zoomToMessage = (messageId: string, threadRootId?: string) => {
     if (threadRootId) {
-      setCollapsedThreads((prev) => {
-        if (prev[threadRootId] === undefined) return prev
-        const next = { ...prev }
-        delete next[threadRootId]
-        return next
-      })
+      openThreadView(threadRootId)
+      return
     }
     changeZoomLevel(4, { anchorId: messageId, flash: true })
   }
-
-  useEffect(() => {
-    if (!threadActionsOpen) return
-    const onPointer = (e: MouseEvent) => {
-      if (!threadActionsRef.current?.contains(e.target as Node)) setThreadActionsOpen(false)
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setThreadActionsOpen(false)
-    }
-    document.addEventListener('mousedown', onPointer)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onPointer)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [threadActionsOpen])
 
   useEffect(() => {
     const onVisible = () => {
@@ -474,8 +500,6 @@ export const App = () => {
     let cancelled = false
     setActiveThreadId(pendingThreadId)
     setPendingThreadId(null)
-    setEditingSummary(false)
-    setExpandedUnreadAfter({})
     setChannelUnreadCounts((prev) => {
       if (!prev[activeChannelId]) return prev
       const next = { ...prev }
@@ -494,6 +518,18 @@ export const App = () => {
               [activeChannelId]: Math.max(prev[activeChannelId] ?? 0, maxSeq),
             }))
           }
+          const grouped = groupChannelThreads(res.messages)
+          setThreadReadSeq((prev) => {
+            let changed = false
+            const next = { ...prev }
+            for (const g of grouped) {
+              if (g.replies.length > 0 && next[g.root.id] === undefined) {
+                next[g.root.id] = g.latestSeq
+                changed = true
+              }
+            }
+            return changed ? next : prev
+          })
           setError(null)
         }
       })
@@ -507,25 +543,25 @@ export const App = () => {
 
   const threadGroups = useMemo(() => groupChannelThreads(messages), [messages])
 
-  const visibleMessages = useMemo(() => {
-    if (!activeThreadId) return messages
+  const activeThreadMessages = useMemo(() => {
+    if (!activeThreadId) return []
     return messages.filter((m) => m.id === activeThreadId || m.threadId === activeThreadId)
   }, [messages, activeThreadId])
 
-  const renderedCount = useMemo(() => {
-    if (activeThreadId) return visibleMessages.length
-    let count = 0
-    for (const g of threadGroups) {
-      count += 1
-      if (collapsedThreads[g.root.id] === undefined) count += g.replies.length
-    }
-    return count
-  }, [activeThreadId, visibleMessages.length, threadGroups, collapsedThreads])
+  useEffect(() => {
+    if (!activeThreadId || activeThreadMessages.length === 0) return
+    const latest = activeThreadMessages[activeThreadMessages.length - 1]!.seq
+    setThreadReadSeq((prev) =>
+      (prev[activeThreadId] ?? 0) >= latest ? prev : { ...prev, [activeThreadId]: latest },
+    )
+  }, [activeThreadId, activeThreadMessages])
+
+  const rootCount = threadGroups.length
 
   useEffect(() => {
     const el = feedRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [renderedCount, activeChannelId, activeThreadId])
+  }, [rootCount, activeChannelId])
 
   const publicChannels = useMemo(
     () => channels.filter((c) => c.kind === 'channel' && !c.archived),
@@ -607,24 +643,11 @@ export const App = () => {
     return map
   }, [actors])
 
-  const activeScopeActivities = useMemo(() => {
+  const channelActivities = useMemo(() => {
     return actors
       .filter((a) => {
         if (!a.activity || (a.presence !== 'working' && a.presence !== 'waking')) return false
         const act = a.activity
-        if (activeThreadId) {
-          if (act.threadId === activeThreadId) return true
-          if (!act.threadId && act.channelId === activeChannelId) {
-            return (
-              a.threads.some((m) => m.threadId === activeThreadId) ||
-              a.channels.some((m) => m.channelId === activeChannelId)
-            )
-          }
-          if (!act.channelId && !act.threadId) {
-            return a.threads.some((m) => m.threadId === activeThreadId)
-          }
-          return false
-        }
         if (act.channelId === activeChannelId) return true
         if (!act.channelId && !act.threadId) {
           return a.channels.some((m) => m.channelId === activeChannelId)
@@ -632,7 +655,7 @@ export const App = () => {
         return false
       })
       .sort((a, b) => (a.activity?.startedAt ?? 0) - (b.activity?.startedAt ?? 0))
-  }, [actors, activeChannelId, activeThreadId])
+  }, [actors, activeChannelId])
 
   const formatElapsed = (startedAt: number): string => {
     const sec = Math.max(0, Math.floor((activityNow - startedAt) / 1000))
@@ -772,26 +795,17 @@ export const App = () => {
     return () => clearTimeout(id)
   }, [largeCopyChars])
 
-  const openSummaryEditor = () => {
-    setSummaryTitleDraft(activeThreadMeta?.title ?? '')
-    setSummaryBodyDraft(activeThreadMeta?.summary ?? '')
-    setMobileSummaryExpanded(true)
-    setThreadActionsOpen(false)
-    setEditingSummary(true)
-  }
-
-  const handleSaveThreadSummary = async () => {
+  const handleSaveThreadSummary = async (title: string, summary: string) => {
     if (!activeThreadId || savingThread) return
     setSavingThread(true)
     setError(null)
     try {
       await client.updateThread({
         threadId: activeThreadId,
-        title: summaryTitleDraft,
-        summary: summaryBodyDraft,
+        title,
+        summary,
         updatedBy: normalizedMe,
       })
-      setEditingSummary(false)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -824,13 +838,11 @@ export const App = () => {
       threadActors.find((a) => a.kind === 'agent') ??
       channelActors.find((a) => a.kind === 'agent' && (a.presence === 'listening' || a.listeningOn.length > 0)) ??
       channelActors.find((a) => a.kind === 'agent')
-    if (!candidate) {
-      openSummaryEditor()
-      return
-    }
+    if (!candidate) return
     const threadMem = candidate.threads.find((m) => m.threadId === activeThreadId)
     const mention = threadMem?.handle ?? handleOfInActiveChannel(candidate)
-    setDraft(t.summarizePrompt(mention))
+    setThreadDraft(t.summarizePrompt(mention))
+    setThreadFocusKey((k) => k + 1)
   }
 
   const channelUnread = (ch: Channel): { isUnread: boolean; count: number } => {
@@ -842,38 +854,33 @@ export const App = () => {
     return { isUnread: false, count: 0 }
   }
 
-  const collapseThread = (rootId: string, latestSeq: number) => {
-    setCollapsedThreads((prev) => ({ ...prev, [rootId]: latestSeq }))
-    setExpandedUnreadAfter((prev) => {
-      if (prev[rootId] === undefined) return prev
-      const next = { ...prev }
-      delete next[rootId]
-      return next
-    })
-  }
-
-  const expandThread = (rootId: string, unread: number) => {
-    const seenSeq = collapsedThreads[rootId]
-    setCollapsedThreads((prev) => {
-      if (prev[rootId] === undefined) return prev
-      const next = { ...prev }
-      delete next[rootId]
-      return next
-    })
-    if (seenSeq !== undefined && unread > 0) {
-      setExpandedUnreadAfter((prev) => ({ ...prev, [rootId]: seenSeq }))
+  const openThreadView = (rootId: string) => {
+    setActiveThreadId(rootId)
+    setThreadFocusKey((k) => k + 1)
+    const group = threadGroups.find((g) => g.root.id === rootId)
+    if (group) {
+      setThreadReadSeq((prev) => ({
+        ...prev,
+        [rootId]: Math.max(prev[rootId] ?? 0, group.latestSeq),
+      }))
     }
   }
 
-  const openThreadView = (rootId: string) => {
-    setActiveThreadId(rootId)
-    setEditingSummary(false)
-    setCollapsedThreads((prev) => {
-      if (prev[rootId] === undefined) return prev
-      const next = { ...prev }
-      delete next[rootId]
-      return next
-    })
+  const startResizeDrawer = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    setResizingDrawer(true)
+    const onMove = (ev: PointerEvent) => {
+      const maxW = Math.min(820, Math.round(window.innerWidth * 0.68))
+      const next = Math.max(340, Math.min(maxW, Math.round(window.innerWidth - ev.clientX)))
+      setThreadDrawerWidth(next)
+    }
+    const onUp = () => {
+      setResizingDrawer(false)
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
   }
 
   const handleOfInActiveChannel = (actor: Actor) =>
@@ -892,37 +899,17 @@ export const App = () => {
     const seenHandles = new Set<string>()
     const addedActorIds = new Set<string>()
 
-    if (activeThreadId) {
-      for (const actor of threadActors) {
-        if (actor.id === normalizedMe) continue
-        const h = actor.threads.find((m) => m.threadId === activeThreadId)?.handle ?? actor.handle
-        seenHandles.add(h)
-        addedActorIds.add(actor.id)
-        list.push({
-          key: `thread:${actor.id}`,
-          handle: h,
-          provider: actor.provider,
-          presence: actor.presence,
-          subtitle: `${t.inThisThreadSub}${actor.sessionName ? ` · ${actor.sessionName}` : ''}`,
-        })
-      }
-    }
-
     for (const actor of channelActors) {
       if (actor.id === normalizedMe || addedActorIds.has(actor.id)) continue
       const h = handleOfInActiveChannel(actor)
-      // Inside a thread, if a thread-scoped actor owns `@handle`, use exact `@actorId` for the channel actor.
-      const token = activeThreadId && seenHandles.has(h) ? actor.id : h
-      seenHandles.add(token)
+      seenHandles.add(h)
       addedActorIds.add(actor.id)
       list.push({
         key: actor.id,
-        handle: token,
+        handle: h,
         provider: actor.provider,
         presence: actor.presence,
-        subtitle: activeThreadId
-          ? `${t.inChannelSub(activeChannelId)}${actor.sessionName ? ` · ${actor.sessionName}` : ''}`
-          : actor.sessionName || actor.id,
+        subtitle: actor.sessionName || actor.id,
       })
     }
 
@@ -950,17 +937,7 @@ export const App = () => {
     }
 
     return list
-  }, [
-    activeThreadId,
-    threadActors,
-    channelActors,
-    actors,
-    activeChannelId,
-    normalizedMe,
-    t.allInChannelSub,
-    t.inThisThreadSub,
-    t.inChannelSub,
-  ])
+  }, [channelActors, actors, activeChannelId, normalizedMe, t.allInChannelSub])
 
   const knownMentionHandles = useMemo(() => {
     const set = new Set<string>(['all', 'everyone'])
@@ -985,6 +962,19 @@ export const App = () => {
     setPendingQuotes((prev) => prev.filter((q) => q.id !== id))
   }
 
+  const addThreadQuote = (input: PendingQuoteInput) => {
+    const id = `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+    setThreadPendingQuotes((prev) => [...prev, { ...input, id }])
+  }
+
+  const updateThreadQuoteComment = (id: string, comment: string) => {
+    setThreadPendingQuotes((prev) => prev.map((q) => (q.id === id ? { ...q, comment } : q)))
+  }
+
+  const removeThreadQuote = (id: string) => {
+    setThreadPendingQuotes((prev) => prev.filter((q) => q.id !== id))
+  }
+
   const handleSend = async (extraQuote?: PendingQuoteInput) => {
     const quotesToSend: DraftQuote[] = extraQuote
       ? [...pendingQuotes, { ...extraQuote, id: 'q_now' }]
@@ -999,12 +989,40 @@ export const App = () => {
     try {
       await client.postMessage({
         channel: activeChannelId,
-        threadId: activeThreadId,
+        threadId: null,
         as: normalizedMe,
         body,
       })
       setDraft('')
       setPendingQuotes([])
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const handleSendThread = async (extraQuote?: PendingQuoteInput) => {
+    if (!activeThreadId) return
+    const quotesToSend: DraftQuote[] = extraQuote
+      ? [...threadPendingQuotes, { ...extraQuote, id: 'q_now' }]
+      : threadPendingQuotes
+    const body =
+      quotesToSend.length > 0
+        ? formatQuotedReply(quotesToSend, threadDraft, normalizedMe)
+        : threadDraft.trim()
+    if (!body || sending || isReadOnlyDm) return
+    setSending(true)
+    setError(null)
+    try {
+      await client.postMessage({
+        channel: activeChannelId,
+        threadId: activeThreadId,
+        as: normalizedMe,
+        body,
+      })
+      setThreadDraft('')
+      setThreadPendingQuotes([])
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -1027,7 +1045,19 @@ export const App = () => {
     }
   }
 
+  const effectiveThreadMode: ThreadPaneMode = isNarrowSplit ? 'full' : threadViewMode
+  const showFullThreadOnly = activeThreadId !== null && effectiveThreadMode === 'full'
+  const showSideThreadDrawer = activeThreadId !== null && effectiveThreadMode === 'side'
+
   const insertMention = (handle: string) => {
+    const targetSetter = activeThreadId ? setThreadDraft : setDraft
+    targetSetter((prev) => {
+      const prefix = prev.length === 0 || prev.endsWith(' ') || prev.endsWith('\n') ? '' : ' '
+      return `${prev}${prefix}@${handle} `
+    })
+  }
+
+  const insertChannelMention = (handle: string) => {
     setDraft((prev) => {
       const prefix = prev.length === 0 || prev.endsWith(' ') || prev.endsWith('\n') ? '' : ' '
       return `${prev}${prefix}@${handle} `
@@ -1384,46 +1414,50 @@ export const App = () => {
             {activeChannel?.description && <span className="topbar-desc">{activeChannel.description}</span>}
           </div>
           <div className="topbar-actions">
-            <div className="zoom-control" role="group" aria-label={t.zoomAria} title={t.zoomTooltip}>
-              {([1, 2, 3, 4] as const).map((lvl) => (
-                <button
-                  key={lvl}
-                  type="button"
-                  className={`zoom-seg ${zoomLevel === lvl ? 'active' : ''}`}
-                  aria-pressed={zoomLevel === lvl}
-                  onClick={() => changeZoomLevel(lvl)}
-                >
-                  {t.zoomLevels[lvl]}
-                </button>
-              ))}
-            </div>
-            <div className="zoom-mobile-stepper" role="group" aria-label={t.zoomAria}>
-              <button
-                type="button"
-                className="zoom-step-btn"
-                disabled={zoomLevel <= 1}
-                onClick={() => changeZoomLevel((zoomLevel - 1) as ZoomLevel)}
-                aria-label={t.zoomOutAria}
-              >
-                −
-              </button>
-              <button
-                type="button"
-                className="zoom-step-label"
-                onClick={() => changeZoomLevel((zoomLevel === 1 ? 4 : zoomLevel - 1) as ZoomLevel)}
-              >
-                {t.zoomLevels[zoomLevel]}
-              </button>
-              <button
-                type="button"
-                className="zoom-step-btn"
-                disabled={zoomLevel >= 4}
-                onClick={() => changeZoomLevel((zoomLevel + 1) as ZoomLevel)}
-                aria-label={t.zoomInAria}
-              >
-                +
-              </button>
-            </div>
+            {!showFullThreadOnly && (
+              <>
+                <div className="zoom-control" role="group" aria-label={t.zoomAria} title={t.zoomTooltip}>
+                  {([1, 2, 3, 4] as const).map((lvl) => (
+                    <button
+                      key={lvl}
+                      type="button"
+                      className={`zoom-seg ${zoomLevel === lvl ? 'active' : ''}`}
+                      aria-pressed={zoomLevel === lvl}
+                      onClick={() => changeZoomLevel(lvl)}
+                    >
+                      {t.zoomLevels[lvl]}
+                    </button>
+                  ))}
+                </div>
+                <div className="zoom-mobile-stepper" role="group" aria-label={t.zoomAria}>
+                  <button
+                    type="button"
+                    className="zoom-step-btn"
+                    disabled={zoomLevel <= 1}
+                    onClick={() => changeZoomLevel((zoomLevel - 1) as ZoomLevel)}
+                    aria-label={t.zoomOutAria}
+                  >
+                    −
+                  </button>
+                  <button
+                    type="button"
+                    className="zoom-step-label"
+                    onClick={() => changeZoomLevel((zoomLevel === 1 ? 4 : zoomLevel - 1) as ZoomLevel)}
+                  >
+                    {t.zoomLevels[zoomLevel]}
+                  </button>
+                  <button
+                    type="button"
+                    className="zoom-step-btn"
+                    disabled={zoomLevel >= 4}
+                    onClick={() => changeZoomLevel((zoomLevel + 1) as ZoomLevel)}
+                    aria-label={t.zoomInAria}
+                  >
+                    +
+                  </button>
+                </div>
+              </>
+            )}
             {activeChannel?.kind === 'channel' && (
               <button
                 type="button"
@@ -1476,439 +1510,234 @@ export const App = () => {
           </div>
         )}
 
-        {activeThreadId && (
-          <>
-            <div className="thread-banner">
-              <div className="thread-banner-left">
-                <button
-                  type="button"
-                  className="btn ghost thread-back-mobile"
-                  onClick={() => {
-                    setActiveThreadId(null)
-                    setEditingSummary(false)
-                  }}
-                  title={t.backToChannel}
-                  aria-label={t.backToChannel}
-                >
-                  <BackIcon />
-                </button>
-                <span className="thread-banner-title">
-                  {activeThreadMeta?.title || (
-                    <>
-                      <span className="thread-banner-prefix">{t.replyingInThread} </span>
-                      <code>{activeThreadId}</code>
-                    </>
-                  )}
-                </span>
-                <span
-                  className={`msg-flag ${activeThreadMeta?.status === 'resolved' ? 'resolved' : ''}`}
-                >
-                  {activeThreadMeta?.status === 'resolved' ? t.threadResolved : t.threadOpen}
-                </span>
+        <div className={`workspace-split ${resizingDrawer ? 'is-resizing' : ''}`}>
+          {!showFullThreadOnly && (
+            <div className="channel-pane">
+              <div className={`feed zoom-feed-${zoomLevel}`} ref={feedRef}>
+                {messages.length === 0 ? (
+                  <div className="empty-state">
+                    <h2>{t.emptyTitle}</h2>
+                    <p>
+                      {t.emptyLead} <strong>{t.connectAgentBtn}</strong> {t.emptyTail}
+                    </p>
+                  </div>
+                ) : (
+                  <SemanticFeed
+                    key={`channel:${activeChannelId}`}
+                    ref={semanticFeedRef}
+                    feedRef={feedRef}
+                    zoomLevel={zoomLevel}
+                    activeThreadId={null}
+                    openThreadId={activeThreadId}
+                    compact={showSideThreadDrawer}
+                    viewerId={normalizedMe}
+                    visibleMessages={messages}
+                    groupedThreads={threadGroups}
+                    threadMetaById={threadById}
+                    actorById={actorById}
+                    actors={actors}
+                    threadReadSeq={threadReadSeq}
+                    expandedInlineIds={expandedInlineIds}
+                    highlightedMessageId={highlightedMessageId}
+                    exporting={exporting}
+                    locale={locale}
+                    t={t}
+                    onZoomLevelChange={setZoomLevel}
+                    onToggleInlineExpand={toggleInlineExpand}
+                    onZoomToMessage={zoomToMessage}
+                    onOpenThread={openThreadView}
+                    onInspectActor={(id) => setInspectedActorId(id)}
+                    buildMarkdown={buildMarkdown}
+                    onDownload={(id) => void handleDownload(id)}
+                    onCopied={handleCopied}
+                  />
+                )}
               </div>
-              <div className="thread-banner-actions">
-                <button
-                  type="button"
-                  className="btn ghost"
-                  onClick={() => {
-                    setConnectThreadId(activeThreadId)
-                    setShowConnect(true)
-                  }}
-                >
-                  {t.connectToThread}
-                </button>
-                <button type="button" className="btn ghost" onClick={handleAskSummarize}>
-                  {t.askSummarize}
-                </button>
-                <CopyButton
-                  text={() => buildMarkdown(activeThreadId)}
-                  t={t}
-                  title={t.copyThreadTitle}
-                  variant="inline"
-                  onCopied={handleCopied}
-                >
-                  {t.copyThread}
-                </CopyButton>
-                <button
-                  type="button"
-                  className="btn ghost"
-                  disabled={exporting}
-                  onClick={() => void handleDownload(activeThreadId)}
-                  title={t.exportThreadTitle}
-                >
-                  <DownloadIcon />
-                  {exporting ? t.exporting : t.exportThreadBtn}
-                </button>
-                <button
-                  type="button"
-                  className="btn ghost"
-                  disabled={savingThread}
-                  onClick={() => void handleToggleThreadStatus()}
-                >
-                  {activeThreadMeta?.status === 'resolved' ? t.reopenThread : t.resolveThread}
-                </button>
-                <button
-                  type="button"
-                  className="btn ghost"
-                  onClick={() => {
-                    setActiveThreadId(null)
-                    setEditingSummary(false)
-                  }}
-                >
-                  {t.backToChannel}
-                </button>
-              </div>
-              <div className="thread-banner-menu-wrap" ref={threadActionsRef}>
-                <button
-                  type="button"
-                  className={`btn ghost thread-banner-more-btn ${threadActionsOpen ? 'open' : ''}`}
-                  onClick={() => setThreadActionsOpen((v) => !v)}
-                  title={t.threadActions}
-                  aria-label={t.threadActions}
-                  aria-haspopup="menu"
-                  aria-expanded={threadActionsOpen}
-                >
-                  <MoreIcon />
-                </button>
-                {threadActionsOpen && (
-                  <div className="menu-popup" role="menu">
-                    <button
-                      type="button"
-                      className="menu-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setThreadActionsOpen(false)
-                        setConnectThreadId(activeThreadId)
-                        setShowConnect(true)
-                      }}
-                    >
-                      {t.connectToThread}
-                    </button>
-                    <button
-                      type="button"
-                      className="menu-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setThreadActionsOpen(false)
-                        handleAskSummarize()
-                      }}
-                    >
-                      {t.askSummarize}
-                    </button>
-                    <button
-                      type="button"
-                      className="menu-item"
-                      role="menuitem"
-                      onClick={openSummaryEditor}
-                    >
-                      {activeThreadMeta?.summary || activeThreadMeta?.title ? t.editSummary : t.addSummary}
-                    </button>
-                    <CopyButton
-                      text={() => buildMarkdown(activeThreadId)}
+
+              <SelectionQuotePopover
+                feedRef={feedRef}
+                disabled={isReadOnlyDm}
+                sending={sending}
+                t={t}
+                onSaveQuote={addQuote}
+                onSendQuoteNow={(q) => handleSend(q)}
+              />
+
+              <div className="composer-wrap">
+                {channelActivities.length > 0 && (
+                  <div className="activity-bar" role="status" aria-live="polite">
+                    {channelActivities.map((actor) => {
+                      const act = actor.activity!
+                      const handle = handleOfInActiveChannel(actor)
+                      const isWorking = act.state === 'working'
+                      const showThreadChip = act.threadId !== null && act.threadId !== activeThreadId
+                      const threadTitle = showThreadChip
+                        ? threadById.get(act.threadId!)?.title || act.threadId!.slice(0, 8)
+                        : null
+                      return (
+                        <div key={actor.id} className={`activity-row ${act.state}`}>
+                          <button
+                            type="button"
+                            className="activity-row-main"
+                            onClick={() => setInspectedActorId(actor.id)}
+                            title={t.clickToInspect}
+                          >
+                            <span className={`presence-dot ${act.state}`} />
+                            <ProviderIcon
+                              provider={actor.provider}
+                              size={13}
+                              label={t.providerLabels[actor.provider]}
+                            />
+                            <span className="activity-handle">@{handle}</span>
+                            <span className="activity-state">
+                              {isWorking ? t.workingStatus : t.wakingStatus}
+                            </span>
+                            <span className="activity-elapsed">({formatElapsed(act.startedAt)})</span>
+                            {act.detail && (
+                              <>
+                                <span className="activity-sep">·</span>
+                                <span className="activity-detail">{act.detail}</span>
+                              </>
+                            )}
+                          </button>
+                          {showThreadChip && act.threadId && (
+                            <button
+                              type="button"
+                              className="activity-thread-chip"
+                              onClick={() => openThreadView(act.threadId!)}
+                            >
+                              ↳ {threadTitle}
+                            </button>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+                {isReadOnlyDm ? (
+                  <div className="readonly-note">{t.dmReadOnly}</div>
+                ) : (
+                  <>
+                    <QuoteTray
+                      quotes={pendingQuotes}
                       t={t}
-                      title={t.copyThreadTitle}
-                      variant="inline"
-                      buttonClass="menu-item"
-                      role="menuitem"
-                      onCopied={(text) => {
-                        handleCopied(text)
-                        setTimeout(() => setThreadActionsOpen(false), 600)
-                      }}
-                    >
-                      {t.copyThread}
-                    </CopyButton>
-                    <button
-                      type="button"
-                      className="menu-item"
-                      role="menuitem"
-                      disabled={exporting}
-                      onClick={() => {
-                        setThreadActionsOpen(false)
-                        void handleDownload(activeThreadId)
-                      }}
-                      title={t.exportThreadTitle}
-                    >
-                      <DownloadIcon />
-                      <span>{exporting ? t.exporting : t.exportThreadBtn}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="menu-item"
-                      role="menuitem"
-                      disabled={savingThread}
-                      onClick={() => {
-                        setThreadActionsOpen(false)
-                        void handleToggleThreadStatus()
-                      }}
-                    >
-                      {activeThreadMeta?.status === 'resolved' ? t.reopenThread : t.resolveThread}
-                    </button>
-                  </div>
+                      onUpdateComment={updateQuoteComment}
+                      onRemoveQuote={removeQuote}
+                    />
+                    <div className="mention-bar">
+                      <span>{t.mentionInChannel}</span>
+                      <button
+                        type="button"
+                        className="chip"
+                        onClick={() => insertChannelMention('all')}
+                      >
+                        @all
+                      </button>
+                      {channelActors
+                        .filter((a) => a.id !== normalizedMe)
+                        .map((a) => {
+                          const token = handleOfInActiveChannel(a)
+                          const hasWatch = a.presence === 'listening' || a.listeningOn.length > 0
+                          return (
+                            <button
+                              key={a.id}
+                              type="button"
+                              className="chip"
+                              onClick={() => insertChannelMention(token)}
+                            >
+                              @{token}
+                              {a.presence === 'working' || a.presence === 'waking' ? (
+                                <span className={`chip-dot presence-dot ${a.presence}`} />
+                              ) : hasWatch ? (
+                                ' ●'
+                              ) : (
+                                ''
+                              )}
+                            </button>
+                          )
+                        })}
+                    </div>
+                    <Composer
+                      value={draft}
+                      onChange={setDraft}
+                      onSend={() => void handleSend()}
+                      sending={sending}
+                      canSendEmpty={pendingQuotes.length > 0}
+                      candidates={mentionCandidates}
+                      knownHandles={knownMentionHandles}
+                      t={t}
+                      placeholder={
+                        isDmChannelId(activeChannelId)
+                          ? t.dmPlaceholder
+                          : isCompactViewport || showSideThreadDrawer
+                            ? t.channelPlaceholderShort(activeChannelId)
+                            : t.channelPlaceholderComposer(activeChannelId)
+                      }
+                    />
+                  </>
                 )}
               </div>
             </div>
+          )}
 
+          {showSideThreadDrawer && (
             <div
-              className={`thread-summary-card ${!activeThreadMeta?.summary && !editingSummary ? 'is-empty' : ''} ${!mobileSummaryExpanded && !editingSummary ? 'is-collapsed' : ''}`}
-            >
-              <div className="thread-summary-card-head">
-                <button
-                  type="button"
-                  className="thread-summary-toggle"
-                  onClick={() => setMobileSummaryExpanded((v) => !v)}
-                  aria-expanded={mobileSummaryExpanded}
-                >
-                  <span className="thread-summary-chevron" aria-hidden="true">
-                    {mobileSummaryExpanded ? '▾' : '▸'}
-                  </span>
-                  <span className="thread-summary-card-label">
-                    {t.threadSummaryHeader}
-                    {activeThreadMeta?.updatedBy && (
-                      <span className="thread-summary-by"> · {t.updatedBy(activeThreadMeta.updatedBy)}</span>
-                    )}
-                  </span>
-                </button>
-                {!editingSummary && (
-                  <button type="button" className="btn ghost thread-summary-edit-btn" onClick={openSummaryEditor}>
-                    {activeThreadMeta?.summary || activeThreadMeta?.title ? t.editSummary : t.addSummary}
-                  </button>
-                )}
-              </div>
+              className="split-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={t.threadDrawerResize}
+              title={t.threadDrawerResize}
+              onPointerDown={startResizeDrawer}
+            />
+          )}
 
-              {editingSummary ? (
-                <form
-                  className="thread-summary-form"
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    void handleSaveThreadSummary()
-                  }}
-                >
-                  <input
-                    value={summaryTitleDraft}
-                    onChange={(e) => setSummaryTitleDraft(e.target.value)}
-                    placeholder={t.threadTitlePlaceholder}
-                    aria-label={t.threadTitleLabel}
-                  />
-                  <textarea
-                    rows={3}
-                    value={summaryBodyDraft}
-                    onChange={(e) => setSummaryBodyDraft(e.target.value)}
-                    placeholder={t.threadSummaryPlaceholder}
-                    aria-label={t.threadSummaryLabel}
-                  />
-                  <div className="thread-summary-form-actions">
-                    <button type="submit" className="btn primary" disabled={savingThread}>
-                      {t.saveChanges}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn ghost"
-                      onClick={() => setEditingSummary(false)}
-                    >
-                      {t.cancel}
-                    </button>
-                  </div>
-                </form>
-              ) : activeThreadMeta?.summary ? (
-                <div
-                  className="thread-summary-body message-body"
-                  dangerouslySetInnerHTML={{ __html: renderMarkdown(activeThreadMeta.summary) }}
-                />
-              ) : (
-                <div className="thread-summary-empty">{t.threadSummaryEmpty}</div>
-              )}
-            </div>
-          </>
-        )}
-
-        <div className={`feed zoom-feed-${zoomLevel}`} ref={feedRef}>
-          {visibleMessages.length === 0 ? (
-            <div className="empty-state">
-              <h2>{t.emptyTitle}</h2>
-              <p>
-                {t.emptyLead} <strong>{t.connectAgentBtn}</strong> {t.emptyTail}
-              </p>
-            </div>
-          ) : (
-            <SemanticFeed
-              key={`${activeChannelId}:${activeThreadId ?? 'root'}`}
-              ref={semanticFeedRef}
-              feedRef={feedRef}
-              zoomLevel={zoomLevel}
-              activeThreadId={activeThreadId}
-              viewerId={normalizedMe}
-              visibleMessages={visibleMessages}
-              groupedThreads={threadGroups}
-              threadMetaById={threadById}
-              actorById={actorById}
+          {activeThreadId && (
+            <ThreadPane
+              channelId={activeChannelId}
+              threadId={activeThreadId}
+              mode={effectiveThreadMode}
+              canToggleMode={!isNarrowSplit}
+              widthPx={showSideThreadDrawer ? threadDrawerWidth : undefined}
+              messages={activeThreadMessages}
+              threadMeta={activeThreadMeta ?? undefined}
               actors={actors}
-              collapsedThreads={collapsedThreads}
-              expandedUnreadAfter={expandedUnreadAfter}
-              expandedInlineIds={expandedInlineIds}
-              highlightedMessageId={highlightedMessageId}
+              threadActors={threadActors}
+              channelActors={channelActors}
+              actorById={actorById}
+              threadMetaById={threadById}
+              viewerId={normalizedMe}
+              isReadOnlyDm={isReadOnlyDm}
+              isCompactViewport={isCompactViewport}
+              sending={sending}
+              savingThread={savingThread}
               exporting={exporting}
+              focusComposerKey={threadFocusKey}
+              activityNow={activityNow}
               locale={locale}
               t={t}
-              onZoomLevelChange={setZoomLevel}
-              onToggleInlineExpand={toggleInlineExpand}
-              onZoomToMessage={zoomToMessage}
-              onOpenThread={(id) => {
-                openThreadView(id)
-                setZoomLevel(4)
+              draft={threadDraft}
+              onDraftChange={setThreadDraft}
+              pendingQuotes={threadPendingQuotes}
+              onAddQuote={addThreadQuote}
+              onUpdateQuoteComment={updateThreadQuoteComment}
+              onRemoveQuote={removeThreadQuote}
+              onSend={handleSendThread}
+              onClose={() => setActiveThreadId(null)}
+              onToggleMode={() =>
+                setThreadViewMode((prev) => (prev === 'side' ? 'full' : 'side'))
+              }
+              onConnectAgent={() => {
+                setConnectThreadId(activeThreadId)
+                setShowConnect(true)
               }}
+              onAskSummarize={handleAskSummarize}
+              onSaveSummary={handleSaveThreadSummary}
+              onToggleStatus={handleToggleThreadStatus}
               onInspectActor={(id) => setInspectedActorId(id)}
-              onCollapseThread={collapseThread}
-              onExpandThread={expandThread}
               buildMarkdown={buildMarkdown}
               onDownload={(id) => void handleDownload(id)}
               onCopied={handleCopied}
             />
-          )}
-        </div>
-
-        <SelectionQuotePopover
-          feedRef={feedRef}
-          disabled={isReadOnlyDm}
-          sending={sending}
-          t={t}
-          onSaveQuote={addQuote}
-          onSendQuoteNow={(q) => handleSend(q)}
-        />
-
-        <div className="composer-wrap">
-          {activeScopeActivities.length > 0 && (
-            <div className="activity-bar" role="status" aria-live="polite">
-              {activeScopeActivities.map((actor) => {
-                const act = actor.activity!
-                const handle = handleOfInActiveScope(actor)
-                const isWorking = act.state === 'working'
-                const showThreadChip = !activeThreadId && act.threadId !== null
-                const threadTitle = showThreadChip
-                  ? threadById.get(act.threadId!)?.title || act.threadId!.slice(0, 8)
-                  : null
-                return (
-                  <div key={actor.id} className={`activity-row ${act.state}`}>
-                    <button
-                      type="button"
-                      className="activity-row-main"
-                      onClick={() => setInspectedActorId(actor.id)}
-                      title={t.clickToInspect}
-                    >
-                      <span className={`presence-dot ${act.state}`} />
-                      <ProviderIcon
-                        provider={actor.provider}
-                        size={13}
-                        label={t.providerLabels[actor.provider]}
-                      />
-                      <span className="activity-handle">@{handle}</span>
-                      <span className="activity-state">
-                        {isWorking ? t.workingStatus : t.wakingStatus}
-                      </span>
-                      <span className="activity-elapsed">({formatElapsed(act.startedAt)})</span>
-                      {act.detail && (
-                        <>
-                          <span className="activity-sep">·</span>
-                          <span className="activity-detail">{act.detail}</span>
-                        </>
-                      )}
-                    </button>
-                    {showThreadChip && act.threadId && (
-                      <button
-                        type="button"
-                        className="activity-thread-chip"
-                        onClick={() => setActiveThreadId(act.threadId)}
-                      >
-                        ↳ {threadTitle}
-                      </button>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          )}
-          {isReadOnlyDm ? (
-            <div className="readonly-note">{t.dmReadOnly}</div>
-          ) : (
-            <>
-              <QuoteTray
-                quotes={pendingQuotes}
-                t={t}
-                onUpdateComment={updateQuoteComment}
-                onRemoveQuote={removeQuote}
-              />
-              <div className="mention-bar">
-                <span>{t.mentionInChannel}</span>
-                <button type="button" className="chip" onClick={() => insertMention('all')}>
-                  @all
-                </button>
-                {(() => {
-                  const usedHandles = new Set<string>()
-                  const items: { id: string; token: string; presence: Actor['presence']; hasWatch: boolean }[] = []
-                  if (activeThreadId) {
-                    for (const a of threadActors) {
-                      if (a.id === normalizedMe) continue
-                      const h = a.threads.find((m) => m.threadId === activeThreadId)?.handle ?? a.handle
-                      usedHandles.add(h)
-                      items.push({
-                        id: a.id,
-                        token: h,
-                        presence: a.presence,
-                        hasWatch: a.presence === 'listening' || a.listeningOn.length > 0,
-                      })
-                    }
-                  }
-                  for (const a of channelActors) {
-                    if (a.id === normalizedMe || items.some((x) => x.id === a.id)) continue
-                    const h = handleOfInActiveChannel(a)
-                    const token = activeThreadId && usedHandles.has(h) ? a.id : h
-                    items.push({
-                      id: a.id,
-                      token,
-                      presence: a.presence,
-                      hasWatch: a.presence === 'listening' || a.listeningOn.length > 0,
-                    })
-                  }
-                  return items.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className="chip"
-                      onClick={() => insertMention(item.token)}
-                    >
-                      @{item.token}
-                      {item.presence === 'working' || item.presence === 'waking' ? (
-                        <span className={`chip-dot presence-dot ${item.presence}`} />
-                      ) : item.hasWatch ? (
-                        ' ●'
-                      ) : (
-                        ''
-                      )}
-                    </button>
-                  ))
-                })()}
-              </div>
-              <Composer
-                value={draft}
-                onChange={setDraft}
-                onSend={() => void handleSend()}
-                sending={sending}
-                canSendEmpty={pendingQuotes.length > 0}
-                candidates={mentionCandidates}
-                knownHandles={knownMentionHandles}
-                t={t}
-                placeholder={
-                  isDmChannelId(activeChannelId)
-                    ? t.dmPlaceholder
-                    : activeThreadId
-                      ? isCompactViewport
-                        ? t.threadPlaceholderShort
-                        : t.threadPlaceholderComposer
-                      : isCompactViewport
-                        ? t.channelPlaceholderShort(activeChannelId)
-                        : t.channelPlaceholderComposer(activeChannelId)
-                }
-              />
-            </>
           )}
         </div>
       </main>

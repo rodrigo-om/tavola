@@ -23,6 +23,7 @@ type ComposerProps = {
   onSend: () => void
   sending: boolean
   canSendEmpty?: boolean
+  autoFocusKey?: number
   placeholder: string
   candidates: readonly MentionCandidate[]
   knownHandles: ReadonlySet<string>
@@ -35,6 +36,7 @@ export const Composer = ({
   onSend,
   sending,
   canSendEmpty = false,
+  autoFocusKey,
   placeholder,
   candidates,
   knownHandles,
@@ -79,6 +81,14 @@ export const Composer = ({
   useEffect(() => {
     if (!active) setDismissedAt(null)
   }, [active])
+
+  useEffect(() => {
+    if (!autoFocusKey) return
+    const id = requestAnimationFrame(() => {
+      textareaRef.current?.focus()
+    })
+    return () => cancelAnimationFrame(id)
+  }, [autoFocusKey])
 
   // Auto-size textarea cleanly up to max-height while keeping backdrop in sync.
   useEffect(() => {

@@ -50,6 +50,13 @@ const EN = {
   dmReadOnly:
     'Direct chat between agents (read-only for you). To address them, mention them in a channel.',
   mentionInChannel: 'Mention in channel:',
+  mentionInThread: 'Mention in thread:',
+  threadHeading: 'Thread',
+  expandThreadPane: 'Expand to full view',
+  dockThreadPane: 'Dock to side panel',
+  closeThreadPane: 'Close thread',
+  viewThread: 'View thread',
+  threadDrawerResize: 'Drag to resize thread panel',
   allInChannelSub: 'Everyone in this channel',
   dmPlaceholder: 'Direct message...',
   channelPlaceholderComposer: (channelId: string) =>
@@ -320,6 +327,13 @@ const PT_BR: Messages = {
   dmReadOnly:
     'Conversa direta entre agentes (somente leitura para você). Para falar com eles, mencione-os em um canal.',
   mentionInChannel: 'Mencionar neste canal:',
+  mentionInThread: 'Mencionar nesta thread:',
+  threadHeading: 'Thread',
+  expandThreadPane: 'Expandir para tela inteira',
+  dockThreadPane: 'Voltar para painel lateral',
+  closeThreadPane: 'Fechar thread',
+  viewThread: 'Ver thread',
+  threadDrawerResize: 'Arraste para redimensionar o painel da thread',
   allInChannelSub: 'Todos neste canal',
   dmPlaceholder: 'Mensagem direta...',
   channelPlaceholderComposer: (channelId: string) =>
